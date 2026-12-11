@@ -1,0 +1,6 @@
+{
+  "name": "NammaPark Bengaluru — Smart Parking Management System",
+  "description": "Kannada-first smart parking management platform for Bengaluru with real-time slot booking, Google Maps locator, QR pass verification, operator & admin dashboards, IoT sensor REST APIs, and AI parking assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
