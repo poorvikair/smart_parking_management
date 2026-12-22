@@ -10,18 +10,26 @@ import type {
 } from '../types/parking.ts';
 import { VEHICLE_CATEGORY_LABELS } from '../types/parking.ts';
 import { t } from '../i18n/translations.ts';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   PARKING_STORAGE_KEY,
   createBookingLocal,
   getLocationSlotsLocal,
   type SlotBookingMeta,
 } from '../lib/parkingStore.ts';
+import {
+  createCloudBookingAtomic,
+  makeSlotKey,
+  type CloudSlotState,
+} from '../lib/cloudParkingSync.ts';
 import { canSlotFitCategory, formatInr } from '../lib/locale.ts';
 
 interface Props {
   location: ParkingLocationItem | null;
   lang: Lang;
   user: UserProfile | null;
+  cloudUser?: FirebaseUser | null;
+  cloudSlotStates?: Record<string, CloudSlotState>;
   initialVehicleType: 'TWO_WHEELER' | 'FOUR_WHEELER';
   initialDate: string;
   initialEntry: string;
@@ -35,6 +43,8 @@ export function BookingModal({
   location,
   lang,
   user,
+  cloudUser = null,
+  cloudSlotStates = {},
   initialVehicleType,
   initialDate,
   initialEntry,
@@ -67,11 +77,34 @@ export function BookingModal({
   const loadSlots = useCallback(
     (locId: number) => {
       const res = getLocationSlotsLocal(locId, user?.id ?? null);
-      setSlots(res.slots);
-      setSlotMeta(res.slotMeta);
-      return res.slots;
+      const mergedMeta: Record<number, SlotBookingMeta> = { ...res.slotMeta };
+      const mergedSlots = res.slots.map((s) => {
+        if (!cloudUser) return s;
+        const key = makeSlotKey(locId, s.slotCode);
+        const cloudState = cloudSlotStates[key];
+        if (!cloudState) return s;
+        if (cloudState.status === 'RESERVED' || cloudState.status === 'OCCUPIED') {
+          mergedMeta[s.id] = {
+            hasActiveBooking: true,
+            bookedByMe: Boolean(cloudUser && cloudState.bookedByUid === cloudUser.uid),
+            bookingDate: cloudState.bookingDate ?? initialDate,
+            entryTime: cloudState.entryTime ?? initialEntry,
+            exitTime: cloudState.exitTime ?? initialExit,
+          };
+          return { ...s, status: cloudState.status };
+        }
+        if (cloudState.status === 'AVAILABLE') {
+          delete mergedMeta[s.id];
+          return { ...s, status: 'AVAILABLE' as const };
+        }
+        return { ...s, status: cloudState.status };
+      });
+
+      setSlots(mergedSlots);
+      setSlotMeta(mergedMeta);
+      return mergedSlots;
     },
-    [user?.id]
+    [user?.id, cloudUser, cloudSlotStates, initialDate, initialEntry, initialExit]
   );
 
   // Reset form defaults and load fresh slots whenever modal opens for a location
@@ -107,7 +140,18 @@ export function BookingModal({
     }
   }, [location, initialVehicleType, initialDate, initialEntry, initialExit, loadSlots]);
 
-  // Live cross-tab sync so another account booking in another tab turns the slot RED immediately
+  // Live cloud sync: update slot statuses instantly when another phone books/cancels
+  useEffect(() => {
+    if (!location || !cloudUser) return;
+    const freshSlots = loadSlots(location.id);
+    setSelectedSlotId((prev) => {
+      if (!prev) return null;
+      const stillAvail = freshSlots.find((s) => s.id === prev && s.status === 'AVAILABLE');
+      return stillAvail ? prev : null;
+    });
+  }, [location, cloudUser, cloudSlotStates, loadSlots]);
+
+  // Live cross-tab sync for local preview mode
   useEffect(() => {
     if (!location) return;
     const handleStorage = (e: StorageEvent) => {
@@ -287,20 +331,37 @@ export function BookingModal({
     setError(null);
     setSubmitting(true);
     try {
-      const res = await createBookingLocal({
-        user,
-        locationId: location.id,
-        slotId: selectedSlotId,
-        vehicleNumber,
-        vehicleType: vehicleCategory === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'FOUR_WHEELER',
-        vehicleCategory,
-        bookingDate,
-        entryTime,
-        exitTime,
-        durationHours,
-        paymentMethod,
-        paymentDetail,
-      });
+      const targetSlot = slots.find((s) => s.id === selectedSlotId);
+      const res =
+        cloudUser && cloudUser.emailVerified && targetSlot
+          ? await createCloudBookingAtomic({
+              fbUser: cloudUser,
+              userName: user.fullName,
+              location,
+              slot: targetSlot,
+              vehicleNumber,
+              vehicleCategory,
+              bookingDate,
+              entryTime,
+              exitTime,
+              durationHours,
+              paymentMethod,
+              paymentDetail,
+            })
+          : await createBookingLocal({
+              user,
+              locationId: location.id,
+              slotId: selectedSlotId,
+              vehicleNumber,
+              vehicleType: vehicleCategory === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'FOUR_WHEELER',
+              vehicleCategory,
+              bookingDate,
+              entryTime,
+              exitTime,
+              durationHours,
+              paymentMethod,
+              paymentDetail,
+            });
       setConfirmed(res);
       loadSlots(location.id);
       onBookingCreated();
@@ -508,9 +569,13 @@ export function BookingModal({
                   )}
 
                 <p className="text-[11px] text-slate-500">
-                  {lang === 'kn'
-                    ? 'ಬುಕ್ ಮಾಡಿದ ಸ್ಲಾಟ್‌ಗಳು ಈ ಬ್ರೌಸರ್‌ನ ಎಲ್ಲಾ ಖಾತೆಗಳಲ್ಲಿ ತಕ್ಷಣ ಕೆಂಪು ಬಣ್ಣದಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ. ಬೇರೆ ಫೋನ್‌ಗಳಲ್ಲಿ ಲೈವ್ ಸಿಂಕ್ ಮಾಡಲು ಕ್ಲೌಡ್ ಡೇಟಾಬೇಸ್ (Firebase) ಅಗತ್ಯವಿದೆ.'
-                    : 'Booked slots immediately appear in red across all accounts on this browser and open tabs. Syncing across separate phones requires a cloud database (Firebase).'}
+                  {cloudUser && cloudUser.emailVerified
+                    ? lang === 'kn'
+                      ? 'ಲೈವ್ ಕ್ಲೌಡ್ ಸಿಂಕ್ ಸಕ್ರಿಯವಾಗಿದೆ — ಇಲ್ಲಿ ಬುಕ್ ಮಾಡಿದ ಸ್ಲಾಟ್‌ಗಳು ಎಲ್ಲಾ ಫೋನ್‌ಗಳಲ್ಲಿ ತಕ್ಷಣ ಕೆಂಪು ಬಣ್ಣದಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.'
+                      : 'Live Cloud Sync active — bookings made here appear in red on every signed-in phone instantly.'
+                    : lang === 'kn'
+                      ? 'ಸ್ಥಳೀಯ ಪೂರ್ವವೀಕ್ಷಣೆ ಮಾತ್ರ — ಬೇರೆ ಫೋನ್‌ಗಳಲ್ಲಿ ಲೈವ್ ಸಿಂಕ್ ಮಾಡಲು Google ಮೂಲಕ ಲಾಗಿನ್ ಆಗಿ.'
+                      : 'Local preview mode only — sign in with Google to sync red booked slots across different phones.'}
                 </p>
               </div>
 

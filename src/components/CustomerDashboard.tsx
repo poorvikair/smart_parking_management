@@ -10,10 +10,13 @@ import {
 } from 'chart.js';
 import { Bar } from 'react-chartjs-2';
 import { AlertTriangle, Bell, Car, QrCode, XCircle } from 'lucide-react';
+import QRCode from 'qrcode';
+import type { User as FirebaseUser } from 'firebase/auth';
 import type {
   BackendConnectionMode,
   BookingRecord,
   Lang,
+  ParkingLocationItem,
   RescueRequestItem,
   UserProfile,
 } from '../types/parking.ts';
@@ -25,6 +28,10 @@ import {
   type StoredNotification,
   type StoredVehicle,
 } from '../lib/parkingStore.ts';
+import {
+  cancelCloudBookingAtomic,
+  type CloudBookingDoc,
+} from '../lib/cloudParkingSync.ts';
 import { formatInr, formatIstTimestamp } from '../lib/locale.ts';
 import { ReportFailureModal } from './ReportFailureModal.tsx';
 
@@ -32,6 +39,9 @@ ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend)
 
 interface Props {
   user: UserProfile;
+  cloudUser?: FirebaseUser | null;
+  cloudBookings?: CloudBookingDoc[];
+  locations?: ParkingLocationItem[];
   lang: Lang;
   backendMode: BackendConnectionMode;
   onRequireRefresh: () => void;
@@ -40,6 +50,9 @@ interface Props {
 
 export function CustomerDashboard({
   user,
+  cloudUser = null,
+  cloudBookings = [],
+  locations = [],
   lang,
   backendMode,
   onRequireRefresh,
@@ -61,13 +74,97 @@ export function CustomerDashboard({
   const [newType, setNewType] = useState<'TWO_WHEELER' | 'FOUR_WHEELER'>('FOUR_WHEELER');
   const [newModel, setNewModel] = useState('');
 
+  const [cloudMetaMap, setCloudMetaMap] = useState<Record<number, { bookingId: string; slotKey: string }>>({});
+
   const loadData = useCallback(async () => {
+    if (cloudUser && cloudUser.emailVerified) {
+      const meta: Record<number, { bookingId: string; slotKey: string }> = {};
+      const mapped = await Promise.all(
+        cloudBookings.map(async (cb, idx) => {
+          const numericId = idx + 1;
+          meta[numericId] = { bookingId: cb.bookingId, slotKey: cb.slotKey };
+          const loc = locations.find((l) => l.id === cb.locationId) ?? null;
+          const qrDataUrl = await QRCode.toDataURL(
+            JSON.stringify({
+              token: cb.qrToken,
+              bookingCode: cb.bookingCode,
+              vehicle: cb.vehicleNumber,
+              slot: cb.slotCode,
+            }),
+            { width: 220, margin: 1 }
+          );
+          const createdIso =
+            typeof cb.createdAt === 'object' && cb.createdAt?.toDate
+              ? cb.createdAt.toDate().toISOString()
+              : new Date().toISOString();
+          return {
+            id: numericId,
+            bookingCode: cb.bookingCode,
+            userId: user.id,
+            locationId: cb.locationId,
+            slotId: numericId,
+            vehicleNumber: cb.vehicleNumber,
+            vehicleType: cb.vehicleType,
+            vehicleCategory: cb.vehicleCategory,
+            bookingDate: cb.bookingDate,
+            entryTime: cb.entryTime,
+            exitTime: cb.exitTime,
+            durationHours: cb.durationHours,
+            originalHourlyRateInr: cb.hourlyRateInr,
+            totalAmount: cb.totalAmount,
+            status: cb.status,
+            paymentStatus: cb.paymentStatus,
+            createdAt: createdIso,
+            location: loc,
+            slot: {
+              id: numericId,
+              locationId: cb.locationId,
+              slotCode: cb.slotCode,
+              floor: cb.vehicleType === 'TWO_WHEELER' ? 'G-Level' : 'B1-Level',
+              vehicleType: cb.vehicleType,
+              vehicleCategory: cb.vehicleCategory,
+              status: cb.status === 'CANCELLED' ? 'AVAILABLE' : 'RESERVED',
+              sensorId: `CLOUD-${cb.slotCode}`,
+              updatedAt: createdIso,
+            },
+            qrPass: {
+              id: numericId,
+              bookingId: numericId,
+              qrToken: cb.qrToken,
+              customerName: cb.userName,
+              vehicleNumber: cb.vehicleNumber,
+              locationName: loc?.nameEn ?? 'Bengaluru Hub',
+              slotCode: cb.slotCode,
+              entryTime: `${cb.bookingDate} ${cb.entryTime}`,
+              exitTime: `${cb.bookingDate} ${cb.exitTime}`,
+              paymentStatus: cb.paymentStatus,
+              isVerified: false,
+            },
+            qrDataUrl,
+          } as BookingRecord;
+        })
+      );
+      setCloudMetaMap(meta);
+      setBookings(mapped);
+      setStats({
+        totalBookings: mapped.length,
+        activeBookings: mapped.filter((b) => b.status === 'CONFIRMED' || b.status === 'CHECKED_IN').length,
+        totalSpent: mapped
+          .filter((b) => b.status !== 'CANCELLED')
+          .reduce((acc, b) => acc + b.totalAmount, 0),
+        savedVehicles: 0,
+      });
+      setVehicles([]);
+      setNotifications([]);
+      return;
+    }
+
     const res = await getCustomerDashboardLocal(user.id);
     setBookings(res.bookings);
     setStats(res.stats);
     setVehicles(res.vehicles);
     setNotifications(res.notifications);
-  }, [user.id]);
+  }, [user.id, cloudUser, cloudBookings, locations]);
 
   useEffect(() => {
     void loadData();
@@ -76,7 +173,15 @@ export function CustomerDashboard({
   const handleCancel = async (id: number) => {
     setError(null);
     try {
-      cancelBookingLocal(user.id, id);
+      if (cloudUser && cloudUser.emailVerified && cloudMetaMap[id]) {
+        await cancelCloudBookingAtomic(
+          cloudMetaMap[id].bookingId,
+          cloudMetaMap[id].slotKey,
+          cloudUser.uid
+        );
+      } else {
+        cancelBookingLocal(user.id, id);
+      }
       await loadData();
       onRequireRefresh();
     } catch (err) {

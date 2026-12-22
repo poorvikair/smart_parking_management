@@ -1,0 +1,287 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "Private user account profile isolated to the owner or an admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["kn", "en"]
+        },
+        "roleName": {
+          "type": "string",
+          "enum": ["CUSTOMER", "OPERATOR", "ADMIN"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "fullName", "email", "preferredLanguage", "roleName", "createdAt", "updatedAt"]
+    },
+    "SlotState": {
+      "title": "Shared Parking Slot State",
+      "description": "Non-PII live slot availability shared across all phones and signed-in accounts.",
+      "type": "object",
+      "properties": {
+        "slotKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["SHARED_BAY"]
+        },
+        "locationId": {
+          "type": "number"
+        },
+        "slotCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["AVAILABLE", "RESERVED", "OCCUPIED", "OUT_OF_SERVICE"]
+        },
+        "bookedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "bookingId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "bookingDate": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "entryTime": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "exitTime": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "slotKey",
+        "visibility",
+        "locationId",
+        "slotCode",
+        "status",
+        "bookedByUid",
+        "bookingId",
+        "bookingDate",
+        "entryTime",
+        "exitTime",
+        "updatedAt"
+      ]
+    },
+    "Booking": {
+      "title": "Parking Reservation",
+      "description": "Private reservation record owned by the customer who booked the slot.",
+      "type": "object",
+      "properties": {
+        "bookingId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookingCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "locationId": {
+          "type": "number"
+        },
+        "slotKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "slotCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "vehicleNumber": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z]{2}[-\\s]?[0-9]{1,2}[-\\s]?[A-Z]{1,3}[-\\s]?[0-9]{3,4}$"
+        },
+        "vehicleType": {
+          "type": "string",
+          "enum": ["TWO_WHEELER", "FOUR_WHEELER"]
+        },
+        "vehicleCategory": {
+          "type": "string",
+          "enum": ["TWO_WHEELER", "HATCHBACK", "SEDAN", "SUV", "ELECTRIC_VEHICLE"]
+        },
+        "bookingDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "entryTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5
+        },
+        "exitTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5
+        },
+        "durationHours": {
+          "type": "number"
+        },
+        "hourlyRateInr": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["UPI", "CARD", "CASH"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["PAID", "PENDING", "REFUNDED"]
+        },
+        "maskedDetail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "transactionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 48
+        },
+        "qrToken": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["CONFIRMED", "CHECKED_IN", "COMPLETED", "CANCELLED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "bookingId",
+        "bookingCode",
+        "userId",
+        "userName",
+        "locationId",
+        "slotKey",
+        "slotCode",
+        "vehicleNumber",
+        "vehicleType",
+        "vehicleCategory",
+        "bookingDate",
+        "entryTime",
+        "exitTime",
+        "durationHours",
+        "hourlyRateInr",
+        "totalAmount",
+        "paymentMethod",
+        "paymentStatus",
+        "maskedDetail",
+        "transactionId",
+        "qrToken",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "Admin Marker",
+      "description": "Trusted admin allowlist document managed outside client writes.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user profiles isolated to the owner or an admin."
+    },
+    "/slotStates/{slotKey}": {
+      "schema": { "$ref": "#/entities/SlotState" },
+      "description": "Live non-PII slot availability synchronized across all phones."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Customer parking reservations synchronized with /slotStates atomically."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Read-only admin role marker collection."
+    }
+  }
+}

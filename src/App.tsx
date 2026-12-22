@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -34,11 +35,21 @@ import { t } from './i18n/translations.ts';
 import {
   PARKING_STORAGE_KEY,
   getCurrentUser,
+  getLocationSlotsLocal,
   getSmartInsightsLocal,
   logoutLocal,
   queryLocationsLocal,
   updatePreferredLanguageLocal,
 } from './lib/parkingStore.ts';
+import { auth, logOutFirebase } from './lib/firebase.ts';
+import {
+  makeSlotKey,
+  subscribeCloudSlotStates,
+  subscribeCloudUserBookings,
+  upsertCloudUserProfile,
+  type CloudBookingDoc,
+  type CloudSlotState,
+} from './lib/cloudParkingSync.ts';
 import { getJavaApiBaseUrl, probeJavaBackend } from './lib/javaApiClient.ts';
 import { formatInr } from './lib/locale.ts';
 import { BengaluruParkingMap } from './components/BengaluruParkingMap.tsx';
@@ -81,6 +92,11 @@ export default function App() {
   const [appStage, setAppStage] = useState<AppStage>(() => (getCurrentUser() ? 'app' : 'intro'));
   const [activeView, setActiveView] = useState<ActiveView>('home');
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudUser, setCloudUser] = useState<FirebaseUser | null>(null);
+  const [cloudSlotStates, setCloudSlotStates] = useState<Record<string, CloudSlotState>>({});
+  const [cloudBookings, setCloudBookings] = useState<CloudBookingDoc[]>([]);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [backendMode, setBackendMode] = useState<BackendConnectionMode>('DEMO_MODE');
   const [focusedRescueId, setFocusedRescueId] = useState<number | null>(null);
@@ -118,6 +134,48 @@ export default function App() {
       setLang(current.preferredLanguage);
     }
   }, []);
+
+  // Auth readiness gate for Firebase Google Sign-In
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      setCloudUser(fbUser);
+      setAuthReady(true);
+      if (fbUser && fbUser.emailVerified) {
+        try {
+          const profile = await upsertCloudUserProfile(fbUser, lang);
+          setUser(profile);
+          setAppStage('app');
+        } catch (err) {
+          setCloudSyncError(err instanceof Error ? err.message : 'Cloud sign-in sync issue.');
+        }
+      }
+    });
+    return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Real-time cross-phone slot & booking listeners (only when verified Google user is signed in)
+  useEffect(() => {
+    if (!authReady || !cloudUser || !cloudUser.emailVerified) {
+      setCloudSlotStates({});
+      setCloudBookings([]);
+      return;
+    }
+    setCloudSyncError(null);
+    const unsubSlots = subscribeCloudSlotStates(
+      (map) => setCloudSlotStates(map),
+      (msg) => setCloudSyncError(msg)
+    );
+    const unsubBookings = subscribeCloudUserBookings(
+      cloudUser.uid,
+      (list) => setCloudBookings(list),
+      (msg) => setCloudSyncError(msg)
+    );
+    return () => {
+      unsubSlots();
+      unsubBookings();
+    };
+  }, [authReady, cloudUser]);
 
   const fetchLocations = useCallback(
     (q = '', vType: 'ALL' | 'TWO_WHEELER' | 'FOUR_WHEELER' = 'ALL') => {
@@ -179,6 +237,10 @@ export default function App() {
 
   const handleLogout = () => {
     logoutLocal();
+    void logOutFirebase();
+    setCloudUser(null);
+    setCloudSlotStates({});
+    setCloudBookings([]);
     setUser(null);
     setActiveView('home');
     setAppStage('login');
@@ -195,8 +257,52 @@ export default function App() {
     setAppStage('app');
   };
 
-  const totalBays = locations.reduce((acc, l) => acc + l.totalSlots, 0);
-  const totalFree = locations.reduce((acc, l) => acc + l.availableSlots, 0);
+  const syncedLocations = useMemo(() => {
+    if (!cloudUser || Object.keys(cloudSlotStates).length === 0) {
+      return locations;
+    }
+    return locations.map((loc) => {
+      const { slots } = getLocationSlotsLocal(loc.id, user?.id ?? null);
+      let available = 0;
+      let occupied = 0;
+      let reserved = 0;
+      let outOfService = 0;
+      let twoWheelerAvailable = 0;
+      let fourWheelerAvailable = 0;
+
+      for (const s of slots) {
+        const cloud = cloudSlotStates[makeSlotKey(loc.id, s.slotCode)];
+        const st = cloud ? cloud.status : s.status;
+        if (st === 'AVAILABLE') {
+          available++;
+          if (s.vehicleType === 'TWO_WHEELER') twoWheelerAvailable++;
+          else fourWheelerAvailable++;
+        } else if (st === 'OCCUPIED') {
+          occupied++;
+        } else if (st === 'RESERVED') {
+          reserved++;
+        } else {
+          outOfService++;
+        }
+      }
+
+      return {
+        ...loc,
+        availableSlots: available,
+        stats: {
+          available,
+          occupied,
+          reserved,
+          outOfService,
+          twoWheelerAvailable,
+          fourWheelerAvailable,
+        },
+      };
+    });
+  }, [locations, cloudUser, cloudSlotStates, user?.id]);
+
+  const totalBays = syncedLocations.reduce((acc, l) => acc + l.totalSlots, 0);
+  const totalFree = syncedLocations.reduce((acc, l) => acc + l.availableSlots, 0);
 
   const peakChartData = insights
     ? {
@@ -377,10 +483,23 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1">
+        {cloudSyncError && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              {lang === 'kn'
+                ? 'ಲೈವ್ ಸಿಂಕ್ ಸೂಚನೆ: '
+                : 'Live sync notice: '}
+              {cloudSyncError}
+            </div>
+          </div>
+        )}
         {activeView === 'bookings' && user && (
           <section className="max-w-7xl mx-auto px-4 sm:px-6 py-10">
             <CustomerDashboard
               user={user}
+              cloudUser={cloudUser}
+              cloudBookings={cloudBookings}
+              locations={syncedLocations}
               lang={lang}
               backendMode={backendMode}
               onRequireRefresh={() => {
@@ -722,7 +841,7 @@ export default function App() {
 
                 {displayMode === 'map' ? (
                   <BengaluruParkingMap
-                    locations={locations}
+                    locations={syncedLocations}
                     lang={lang}
                     onSelectBook={(loc) => setBookingLocation(loc)}
                   />
@@ -732,7 +851,7 @@ export default function App() {
                       <div key={i} className="h-80 rounded-xl bg-slate-200/70 animate-pulse" />
                     ))}
                   </div>
-                ) : locations.length === 0 ? (
+                ) : syncedLocations.length === 0 ? (
                   <div className="p-10 text-center bg-white rounded-xl border border-slate-200 text-sm text-slate-500">
                     {lang === 'kn'
                       ? 'ಈ ಪ್ರದೇಶದಲ್ಲಿ ಪಾರ್ಕಿಂಗ್ ಸ್ಥಳಗಳು ಕಂಡುಬಂದಿಲ್ಲ.'
@@ -740,7 +859,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {locations.map((loc) => (
+                    {syncedLocations.map((loc) => (
                       <article
                         key={loc.id}
                         className="bg-white rounded-xl border border-slate-200 overflow-hidden flex flex-col justify-between transition-transform hover:-translate-y-0.5"
@@ -970,6 +1089,8 @@ export default function App() {
         location={bookingLocation}
         lang={lang}
         user={user}
+        cloudUser={cloudUser}
+        cloudSlotStates={cloudSlotStates}
         initialVehicleType={vehicleFilter === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'FOUR_WHEELER'}
         initialDate={searchDate}
         initialEntry={entryTime}

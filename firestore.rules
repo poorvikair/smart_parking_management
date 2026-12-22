@@ -1,0 +1,254 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVES ====================
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'poorvikair80@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'preferredLanguage', 'roleName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'preferredLanguage', 'roleName', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.preferredLanguage in ['kn', 'en']
+        && data.roleName in ['CUSTOMER', 'OPERATOR', 'ADMIN']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSlotState(data) {
+      return data.keys().hasAll([
+          'slotKey', 'visibility', 'locationId', 'slotCode', 'status',
+          'bookedByUid', 'bookingId', 'bookingDate', 'entryTime', 'exitTime', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'slotKey', 'visibility', 'locationId', 'slotCode', 'status',
+          'bookedByUid', 'bookingId', 'bookingDate', 'entryTime', 'exitTime', 'updatedAt'
+        ])
+        && data.slotKey is string && data.slotKey.size() >= 3 && data.slotKey.size() <= 128 && data.slotKey.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.visibility == 'SHARED_BAY'
+        && data.locationId is number && data.locationId >= 1 && data.locationId <= 100
+        && data.slotCode is string && data.slotCode.size() >= 1 && data.slotCode.size() <= 24 && data.slotCode.matches('^[A-Z0-9\\-]+$')
+        && data.status in ['AVAILABLE', 'RESERVED', 'OCCUPIED', 'OUT_OF_SERVICE']
+        && (data.bookedByUid == null || (data.bookedByUid is string && data.bookedByUid.size() <= 128 && data.bookedByUid.matches('^[a-zA-Z0-9_\\-]+$')))
+        && (data.bookingId == null || (data.bookingId is string && data.bookingId.size() <= 128 && data.bookingId.matches('^[a-zA-Z0-9_\\-]+$')))
+        && (data.bookingDate == null || (data.bookingDate is string && data.bookingDate.size() <= 16))
+        && (data.entryTime == null || (data.entryTime is string && data.entryTime.size() <= 8))
+        && (data.exitTime == null || (data.exitTime is string && data.exitTime.size() <= 8))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'bookingId', 'bookingCode', 'userId', 'userName', 'locationId', 'slotKey', 'slotCode',
+          'vehicleNumber', 'vehicleType', 'vehicleCategory', 'bookingDate', 'entryTime', 'exitTime',
+          'durationHours', 'hourlyRateInr', 'totalAmount', 'paymentMethod', 'paymentStatus',
+          'maskedDetail', 'transactionId', 'qrToken', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'bookingId', 'bookingCode', 'userId', 'userName', 'locationId', 'slotKey', 'slotCode',
+          'vehicleNumber', 'vehicleType', 'vehicleCategory', 'bookingDate', 'entryTime', 'exitTime',
+          'durationHours', 'hourlyRateInr', 'totalAmount', 'paymentMethod', 'paymentStatus',
+          'maskedDetail', 'transactionId', 'qrToken', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.bookingId is string && data.bookingId.size() >= 3 && data.bookingId.size() <= 128 && data.bookingId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.bookingCode is string && data.bookingCode.size() >= 3 && data.bookingCode.size() <= 32 && data.bookingCode.matches('^[A-Z0-9\\-]+$')
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
+        && data.locationId is number && data.locationId >= 1 && data.locationId <= 100
+        && data.slotKey is string && data.slotKey.size() >= 3 && data.slotKey.size() <= 128 && data.slotKey.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.slotCode is string && data.slotCode.size() >= 1 && data.slotCode.size() <= 24 && data.slotCode.matches('^[A-Z0-9\\-]+$')
+        && data.vehicleNumber is string && data.vehicleNumber.size() >= 6 && data.vehicleNumber.size() <= 20
+        && data.vehicleType in ['TWO_WHEELER', 'FOUR_WHEELER']
+        && data.vehicleCategory in ['TWO_WHEELER', 'HATCHBACK', 'SEDAN', 'SUV', 'ELECTRIC_VEHICLE']
+        && data.bookingDate is string && data.bookingDate.size() == 10
+        && data.entryTime is string && data.entryTime.size() == 5
+        && data.exitTime is string && data.exitTime.size() == 5
+        && data.durationHours is number && data.durationHours >= 1 && data.durationHours <= 24
+        && data.hourlyRateInr is number && data.hourlyRateInr >= 10 && data.hourlyRateInr <= 500
+        && data.totalAmount is number && data.totalAmount >= 10 && data.totalAmount <= 12000
+        && data.paymentMethod in ['UPI', 'CARD', 'CASH']
+        && data.paymentStatus in ['PAID', 'PENDING', 'REFUNDED']
+        && data.maskedDetail is string && data.maskedDetail.size() >= 1 && data.maskedDetail.size() <= 60
+        && data.transactionId is string && data.transactionId.size() >= 3 && data.transactionId.size() <= 48
+        && data.qrToken is string && data.qrToken.size() >= 6 && data.qrToken.size() <= 80
+        && data.status in ['CONFIRMED', 'CHECKED_IN', 'COMPLETED', 'CANCELLED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTIONS ====================
+
+    // Private user profiles (PII isolated to owner or admin)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(uid)
+        && isValidUser(incoming())
+        && isOwner(uid)
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().roleName == 'CUSTOMER'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(uid)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin()) ||
+          (isOwner(uid)
+            && incoming().roleName == existing().roleName
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredLanguage', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Shared non-PII slot states synchronized across all phones
+    match /slotStates/{slotKey} {
+      allow get: if isValidId(slotKey) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.visibility == 'SHARED_BAY';
+
+      allow create: if isValidId(slotKey)
+        && isVerifiedUser()
+        && isValidSlotState(incoming())
+        && incoming().slotKey == slotKey
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin()) ||
+          (incoming().status == 'RESERVED'
+            && incoming().bookedByUid == request.auth.uid
+            && incoming().bookingId is string
+            && existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+            && getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.slotKey == slotKey
+            && getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.userId == request.auth.uid)
+        );
+
+      allow update: if isValidId(slotKey)
+        && isVerifiedUser()
+        && isValidSlotState(incoming())
+        && incoming().slotKey == existing().slotKey
+        && incoming().locationId == existing().locationId
+        && incoming().slotCode == existing().slotCode
+        && incoming().visibility == existing().visibility
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin()) ||
+          // Action: Book an available slot atomically with a booking document
+          (existing().status == 'AVAILABLE'
+            && incoming().status == 'RESERVED'
+            && incoming().bookedByUid == request.auth.uid
+            && incoming().bookingId is string
+            && existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+            && getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.slotKey == slotKey
+            && getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'bookedByUid', 'bookingId', 'bookingDate', 'entryTime', 'exitTime', 'updatedAt'
+            ])) ||
+          // Action: Owner releases their booked slot atomically with booking cancellation
+          (existing().status == 'RESERVED'
+            && existing().bookedByUid == request.auth.uid
+            && existing().bookingId is string
+            && incoming().status == 'AVAILABLE'
+            && incoming().bookedByUid == null
+            && incoming().bookingId == null
+            && incoming().bookingDate == null
+            && incoming().entryTime == null
+            && incoming().exitTime == null
+            && getAfter(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.status == 'CANCELLED'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'bookedByUid', 'bookingId', 'bookingDate', 'entryTime', 'exitTime', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isValidId(slotKey) && isAdmin();
+    }
+
+    // Personal reservations (strictly owner or admin)
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(bookingId)
+        && isVerifiedUser()
+        && isValidBooking(incoming())
+        && incoming().bookingId == bookingId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'CONFIRMED'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/slotStates/$(incoming().slotKey))
+        && getAfter(/databases/$(database)/documents/slotStates/$(incoming().slotKey)).data.bookingId == bookingId
+        && getAfter(/databases/$(database)/documents/slotStates/$(incoming().slotKey)).data.status == 'RESERVED';
+
+      allow update: if isValidId(bookingId)
+        && isVerifiedUser()
+        && isValidBooking(incoming())
+        && incoming().bookingId == existing().bookingId
+        && incoming().userId == existing().userId
+        && incoming().slotKey == existing().slotKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin()) ||
+          // Action: Owner cancels active CONFIRMED booking atomically with slot release
+          (existing().userId == request.auth.uid
+            && existing().status == 'CONFIRMED'
+            && incoming().status == 'CANCELLED'
+            && incoming().paymentStatus == 'REFUNDED'
+            && getAfter(/databases/$(database)/documents/slotStates/$(existing().slotKey)).data.status == 'AVAILABLE'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    // Admin allowlist markers (read-only from client)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list, write: if false;
+    }
+  }
+}

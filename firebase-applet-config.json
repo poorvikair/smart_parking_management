@@ -3,6 +3,7 @@
   "appId": "1:320788779141:web:f4bde606e4904bb6fe99ec",
   "apiKey": "AIzaSyAukCzOJOnDMyZ9RDKK_oluzHENiyC8-OU",
   "authDomain": "rich-calculus-fnpt3.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-nammaparkbengalu-d54b778c-23e0-428c-a1d1-00aff0c6a45d",
   "storageBucket": "rich-calculus-fnpt3.firebasestorage.app",
   "messagingSenderId": "320788779141",
   "measurementId": "",
