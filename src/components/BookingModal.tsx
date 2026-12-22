@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, CreditCard, QrCode, Smartphone, Banknote, X } from 'lucide-react';
 import type {
   BookingRecord,
@@ -10,7 +10,12 @@ import type {
 } from '../types/parking.ts';
 import { VEHICLE_CATEGORY_LABELS } from '../types/parking.ts';
 import { t } from '../i18n/translations.ts';
-import { createBookingLocal, getLocationSlotsLocal } from '../lib/parkingStore.ts';
+import {
+  PARKING_STORAGE_KEY,
+  createBookingLocal,
+  getLocationSlotsLocal,
+  type SlotBookingMeta,
+} from '../lib/parkingStore.ts';
 import { canSlotFitCategory, formatInr } from '../lib/locale.ts';
 
 interface Props {
@@ -39,7 +44,7 @@ export function BookingModal({
   onBookingCreated,
 }: Props) {
   const [slots, setSlots] = useState<ParkingSlotItem[]>([]);
-  const [vehicleType, setVehicleType] = useState<'TWO_WHEELER' | 'FOUR_WHEELER'>(initialVehicleType);
+  const [slotMeta, setSlotMeta] = useState<Record<number, SlotBookingMeta>>({});
   const [vehicleCategory, setVehicleCategory] = useState<VehicleCategory>(
     initialVehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN'
   );
@@ -59,19 +64,65 @@ export function BookingModal({
     payment: { transactionId: string; method: string; maskedDetail: string; amount: number };
   } | null>(null);
 
+  const loadSlots = useCallback(
+    (locId: number) => {
+      const res = getLocationSlotsLocal(locId, user?.id ?? null);
+      setSlots(res.slots);
+      setSlotMeta(res.slotMeta);
+      return res.slots;
+    },
+    [user?.id]
+  );
+
+  // Reset form defaults and load fresh slots whenever modal opens for a location
   useEffect(() => {
     if (!location) return;
     setConfirmed(null);
     setError(null);
-    const res = getLocationSlotsLocal(location.id);
-    setSlots(res.slots);
-    const firstFree = res.slots.find((s) => {
-      if (s.status !== 'AVAILABLE') return false;
-      const slotCat = s.vehicleCategory ?? (s.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
-      return canSlotFitCategory(slotCat, vehicleCategory);
-    });
-    setSelectedSlotId(firstFree?.id ?? null);
-  }, [location, vehicleCategory]);
+    const defaultCat: VehicleCategory =
+      initialVehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN';
+    setVehicleCategory(defaultCat);
+    setBookingDate(initialDate);
+    setEntryTime(initialEntry);
+    setExitTime(initialExit);
+
+    const freshSlots = loadSlots(location.id);
+    const firstCompatible =
+      freshSlots.find((s) => {
+        if (s.status !== 'AVAILABLE') return false;
+        const slotCat =
+          s.vehicleCategory ?? (s.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
+        return canSlotFitCategory(slotCat, defaultCat);
+      }) ?? freshSlots.find((s) => s.status === 'AVAILABLE');
+
+    if (firstCompatible) {
+      setSelectedSlotId(firstCompatible.id);
+      if (firstCompatible.vehicleType === 'TWO_WHEELER') {
+        setVehicleCategory('TWO_WHEELER');
+      } else {
+        setVehicleCategory(firstCompatible.vehicleCategory ?? 'SEDAN');
+      }
+    } else {
+      setSelectedSlotId(null);
+    }
+  }, [location, initialVehicleType, initialDate, initialEntry, initialExit, loadSlots]);
+
+  // Live cross-tab sync so another account booking in another tab turns the slot RED immediately
+  useEffect(() => {
+    if (!location) return;
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === PARKING_STORAGE_KEY || e.key === null) {
+        const freshSlots = loadSlots(location.id);
+        setSelectedSlotId((prev) => {
+          if (!prev) return null;
+          const stillAvail = freshSlots.find((s) => s.id === prev && s.status === 'AVAILABLE');
+          return stillAvail ? prev : null;
+        });
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [location, loadSlots]);
 
   if (!location) return null;
 
@@ -90,23 +141,141 @@ export function BookingModal({
     (vehicleCategory === 'TWO_WHEELER' ? location.twoWheelerRate : location.fourWheelerRate);
   const estimatedFee = durationHours * hourlyRate;
 
-  const filteredSlots = slots.filter((s) => {
-    const slotCat = s.vehicleCategory ?? (s.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
-    return canSlotFitCategory(slotCat, vehicleCategory);
-  });
+  // Show ALL slots grouped cleanly so TW-01 and FW-10 are always visible across all accounts
+  const twoWheelerSlots = slots.filter((s) => s.vehicleType === 'TWO_WHEELER');
+  const fourWheelerSlots = slots.filter((s) => s.vehicleType !== 'TWO_WHEELER');
 
-  const slotColorClass = (status: ParkingSlotItem['status'], isSelected: boolean) => {
-    if (isSelected) return 'bg-emerald-700 text-white border-emerald-900 ring-2 ring-emerald-400';
-    switch (status) {
-      case 'AVAILABLE':
-        return 'bg-emerald-50 text-emerald-900 border-emerald-400 hover:bg-emerald-100';
-      case 'OCCUPIED':
-        return 'bg-red-50 text-red-800 border-red-300 opacity-80 cursor-not-allowed';
-      case 'RESERVED':
-        return 'bg-amber-50 text-amber-900 border-amber-300 opacity-85 cursor-not-allowed';
-      default:
-        return 'bg-slate-100 text-slate-500 border-slate-300 opacity-70 cursor-not-allowed';
+  const handleSelectSlot = (slot: ParkingSlotItem) => {
+    if (slot.status !== 'AVAILABLE') return;
+    setError(null);
+    setSelectedSlotId(slot.id);
+    const slotCat: VehicleCategory =
+      slot.vehicleCategory ?? (slot.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
+    // Auto-match category if the user clicks a bay from the other section
+    if (!canSlotFitCategory(slotCat, vehicleCategory)) {
+      setVehicleCategory(slotCat);
     }
+  };
+
+  const handleCategoryChange = (nextCat: VehicleCategory) => {
+    setVehicleCategory(nextCat);
+    const current = slots.find((s) => s.id === selectedSlotId);
+    if (current) {
+      const slotCat: VehicleCategory =
+        current.vehicleCategory ?? (current.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
+      if (canSlotFitCategory(slotCat, nextCat) && current.status === 'AVAILABLE') {
+        return;
+      }
+    }
+    const match = slots.find((s) => {
+      if (s.status !== 'AVAILABLE') return false;
+      const slotCat: VehicleCategory =
+        s.vehicleCategory ?? (s.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
+      return canSlotFitCategory(slotCat, nextCat);
+    });
+    setSelectedSlotId(match?.id ?? null);
+  };
+
+  const getSlotAppearance = (slot: ParkingSlotItem, isSelected: boolean) => {
+    const meta = slotMeta[slot.id];
+    const isBooked = slot.status === 'RESERVED' || Boolean(meta?.hasActiveBooking);
+    const isOccupied = slot.status === 'OCCUPIED';
+
+    if (isSelected && slot.status === 'AVAILABLE') {
+      return {
+        className: 'bg-emerald-700 text-white border-emerald-900 ring-2 ring-emerald-400 cursor-pointer',
+        label: lang === 'kn' ? 'ಆಯ್ಕೆಯಾಗಿದೆ' : 'Selected',
+        disabled: false,
+      };
+    }
+    if (isOccupied) {
+      return {
+        className: 'bg-red-200 text-red-950 border-red-600 cursor-not-allowed',
+        label: lang === 'kn' ? 'ಭರ್ತಿ' : 'Occupied',
+        disabled: true,
+      };
+    }
+    if (isBooked) {
+      return {
+        className: meta?.bookedByMe
+          ? 'bg-red-600 text-white border-red-800 cursor-not-allowed'
+          : 'bg-red-100 text-red-900 border-red-500 cursor-not-allowed',
+        label: meta?.bookedByMe
+          ? lang === 'kn'
+            ? 'ನಿಮ್ಮ ಬುಕ್'
+            : 'Your Book'
+          : lang === 'kn'
+            ? 'ಬುಕ್ ಆಗಿದೆ'
+            : 'Booked',
+        disabled: true,
+      };
+    }
+    if (slot.status === 'AVAILABLE') {
+      const slotCat: VehicleCategory =
+        slot.vehicleCategory ?? (slot.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
+      const fits = canSlotFitCategory(slotCat, vehicleCategory);
+      return {
+        className: fits
+          ? 'bg-emerald-50 text-emerald-900 border-emerald-400 hover:bg-emerald-100 cursor-pointer'
+          : 'bg-white text-slate-700 border-emerald-200 hover:bg-emerald-50 cursor-pointer',
+        label: lang === 'kn' ? 'ಲಭ್ಯ' : 'Free',
+        disabled: false,
+      };
+    }
+    return {
+      className: 'bg-slate-100 text-slate-500 border-slate-300 opacity-75 cursor-not-allowed',
+      label: lang === 'kn' ? 'ಬಂದ್' : 'Closed',
+      disabled: true,
+    };
+  };
+
+  const renderSlotGrid = (sectionSlots: ParkingSlotItem[], title: string, rate: number) => {
+    const bookedCount = sectionSlots.filter(
+      (s) => s.status === 'RESERVED' || s.status === 'OCCUPIED' || Boolean(slotMeta[s.id]?.hasActiveBooking)
+    ).length;
+    const freeCount = sectionSlots.filter((s) => s.status === 'AVAILABLE').length;
+
+    return (
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-bold text-slate-800">
+            {title}{' '}
+            <span className="font-normal text-slate-500 tabular-nums">
+              · {formatInr(rate)}/hr
+            </span>
+          </p>
+          <p className="text-[11px] text-slate-500 tabular-nums">
+            <span className="text-emerald-700 font-semibold">{freeCount} free</span>
+            {' · '}
+            <span className="text-red-700 font-semibold">{bookedCount} booked</span>
+          </p>
+        </div>
+        <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+          {sectionSlots.map((slot) => {
+            const isSel = selectedSlotId === slot.id;
+            const ui = getSlotAppearance(slot, isSel);
+            const meta = slotMeta[slot.id];
+            return (
+              <button
+                key={slot.id}
+                type="button"
+                disabled={ui.disabled}
+                onClick={() => handleSelectSlot(slot)}
+                title={
+                  meta?.hasActiveBooking
+                    ? `${slot.slotCode} - Booked (${meta.bookingDate} ${meta.entryTime}-${meta.exitTime})`
+                    : `${slot.slotCode} - ${slot.floor} (${slot.vehicleCategory ?? slot.vehicleType})`
+                }
+                className={`py-2 px-1.5 rounded-lg border text-center transition-colors min-h-[56px] ${ui.className}`}
+              >
+                <div className="text-xs font-mono font-bold leading-tight">{slot.slotCode}</div>
+                <div className="text-[10px] font-semibold mt-0.5 truncate">{ui.label}</div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -133,9 +302,11 @@ export function BookingModal({
         paymentDetail,
       });
       setConfirmed(res);
+      loadSlots(location.id);
       onBookingCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Booking failed.');
+      loadSlots(location.id);
     } finally {
       setSubmitting(false);
     }
@@ -170,7 +341,8 @@ export function BookingModal({
                     {lang === 'kn' ? 'ಪಾರ್ಕಿಂಗ್ ಬುಕ್ಕಿಂಗ್ ಯಶಸ್ವಿಯಾಗಿದೆ!' : 'Parking Reservation Confirmed!'}
                   </p>
                   <p className="text-xs text-emerald-800 mt-1 tabular-nums">
-                    Booking ID: <span className="font-mono font-bold">{confirmed.booking.bookingCode}</span> · Txn:{' '}
+                    Booking ID: <span className="font-mono font-bold">{confirmed.booking.bookingCode}</span> · Slot{' '}
+                    <span className="font-mono font-bold">{confirmed.slotCode}</span> · Txn:{' '}
                     <span className="font-mono">{confirmed.payment.transactionId}</span>
                   </p>
                 </div>
@@ -239,11 +411,7 @@ export function BookingModal({
                   </label>
                   <select
                     value={vehicleCategory}
-                    onChange={(e) => {
-                      const next = e.target.value as VehicleCategory;
-                      setVehicleCategory(next);
-                      setVehicleType(next === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'FOUR_WHEELER');
-                    }}
+                    onChange={(e) => handleCategoryChange(e.target.value as VehicleCategory)}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   >
                     {(Object.keys(VEHICLE_CATEGORY_LABELS) as VehicleCategory[]).map((cat) => (
@@ -306,21 +474,17 @@ export function BookingModal({
                 </div>
               </div>
 
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
                   <label className="text-xs font-semibold text-slate-700">{t(lang, 'selectSlotLabel')}</label>
-                  <div className="flex items-center gap-3 text-[11px] text-slate-600">
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block" />
                       {t(lang, 'available')}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2.5 h-2.5 rounded-xs bg-red-500 inline-block" />
-                      {t(lang, 'occupied')}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-2.5 h-2.5 rounded-xs bg-amber-400 inline-block" />
-                      {t(lang, 'reserved')}
+                      {lang === 'kn' ? 'ಬುಕ್ / ಭರ್ತಿ' : 'Booked / Occupied'}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2.5 h-2.5 rounded-xs bg-slate-400 inline-block" />
@@ -329,24 +493,25 @@ export function BookingModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
-                  {filteredSlots.map((slot) => {
-                    const isAvail = slot.status === 'AVAILABLE';
-                    const isSel = selectedSlotId === slot.id;
-                    return (
-                      <button
-                        key={slot.id}
-                        type="button"
-                        disabled={!isAvail}
-                        onClick={() => setSelectedSlotId(slot.id)}
-                        className={`py-2 px-2 rounded-lg border text-center transition-colors ${slotColorClass(slot.status, isSel)}`}
-                      >
-                        <div className="text-xs font-mono font-bold">{slot.slotCode}</div>
-                        <div className="text-[10px] truncate">{slot.floor}</div>
-                      </button>
-                    );
-                  })}
-                </div>
+                {twoWheelerSlots.length > 0 &&
+                  renderSlotGrid(
+                    twoWheelerSlots,
+                    lang === 'kn' ? 'ದ್ವಿಚಕ್ರ ವಾಹನ ಸ್ಲಾಟ್‌ಗಳು (TW)' : 'Two-Wheeler Bays (TW)',
+                    location.twoWheelerRate
+                  )}
+
+                {fourWheelerSlots.length > 0 &&
+                  renderSlotGrid(
+                    fourWheelerSlots,
+                    lang === 'kn' ? 'ನಾಲ್ಕು ಚಕ್ರ ವಾಹನ ಸ್ಲಾಟ್‌ಗಳು (FW)' : 'Four-Wheeler Bays (FW)',
+                    location.fourWheelerRate
+                  )}
+
+                <p className="text-[11px] text-slate-500">
+                  {lang === 'kn'
+                    ? 'ಬುಕ್ ಮಾಡಿದ ಸ್ಲಾಟ್‌ಗಳು ಈ ಬ್ರೌಸರ್‌ನ ಎಲ್ಲಾ ಖಾತೆಗಳಲ್ಲಿ ತಕ್ಷಣ ಕೆಂಪು ಬಣ್ಣದಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ. ಬೇರೆ ಫೋನ್‌ಗಳಲ್ಲಿ ಲೈವ್ ಸಿಂಕ್ ಮಾಡಲು ಕ್ಲೌಡ್ ಡೇಟಾಬೇಸ್ (Firebase) ಅಗತ್ಯವಿದೆ.'
+                    : 'Booked slots immediately appear in red across all accounts on this browser and open tabs. Syncing across separate phones requires a cloud database (Firebase).'}
+                </p>
               </div>
 
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">

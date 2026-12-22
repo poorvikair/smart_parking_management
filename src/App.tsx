@@ -32,6 +32,7 @@ import type {
 } from './types/parking.ts';
 import { t } from './i18n/translations.ts';
 import {
+  PARKING_STORAGE_KEY,
   getCurrentUser,
   getSmartInsightsLocal,
   logoutLocal,
@@ -142,6 +143,17 @@ export default function App() {
     fetchLocations('', 'ALL');
     fetchInsights();
   }, [fetchLocations, fetchInsights]);
+
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === PARKING_STORAGE_KEY || e.key === null) {
+        fetchLocations(searchQuery, vehicleFilter);
+        fetchInsights();
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [fetchLocations, fetchInsights, searchQuery, vehicleFilter]);
 
   const handleToggleLanguage = () => {
     const next: Lang = lang === 'kn' ? 'en' : 'kn';
@@ -693,11 +705,7 @@ export default function App() {
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-xs bg-red-600 inline-block" />
-                      {t(lang, 'occupied')}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 inline-block" />
-                      {t(lang, 'reserved')}
+                      {lang === 'kn' ? 'ಬುಕ್ ಆಗಿದೆ / ಭರ್ತಿಯಾಗಿದೆ' : 'Booked / Occupied'}
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-xs bg-slate-400 inline-block" />

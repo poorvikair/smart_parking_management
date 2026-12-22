@@ -15,7 +15,8 @@ import type {
 import { RESCUE_REASON_LABELS } from '../types/parking.ts';
 import { canSlotFitCategory, isValidIndianVehicleReg } from './locale.ts';
 
-const STORAGE_KEY = 'nammablr_smart_parking_v3';
+export const PARKING_STORAGE_KEY = 'nammablr_smart_parking_v3';
+const STORAGE_KEY = PARKING_STORAGE_KEY;
 const SESSION_USER_KEY = 'nammablr_current_user_id';
 const MIN_RELIABILITY_HISTORY = 5;
 export const PARK_RESCUE_SUCCESS_MESSAGE =
@@ -702,15 +703,56 @@ export function queryLocationsLocal(search = '', vehicleType: 'ALL' | 'TWO_WHEEL
     .sort((a, b) => a.distanceKm - b.distanceKm);
 }
 
-export function getLocationSlotsLocal(locationId: number): {
+export interface SlotBookingMeta {
+  hasActiveBooking: boolean;
+  bookedByMe: boolean;
+  bookingDate: string;
+  entryTime: string;
+  exitTime: string;
+}
+
+export function getLocationSlotsLocal(
+  locationId: number,
+  currentUserId?: number | null
+): {
   location: ParkingLocationItem;
   slots: ParkingSlotItem[];
+  slotMeta: Record<number, SlotBookingMeta>;
 } {
   const db = loadDb();
   const location = db.locations.find((l) => l.id === locationId);
   if (!location) throw new Error('Location not found.');
   const slots = db.slots.filter((s) => s.locationId === locationId);
-  return { location, slots };
+
+  const activeStatuses = new Set<BookingRecord['status']>([
+    'CONFIRMED',
+    'CHECKED_IN',
+    'REALLOCATED',
+    'RESCUE_PENDING',
+  ]);
+  const slotMeta: Record<number, SlotBookingMeta> = {};
+
+  for (const b of db.bookings) {
+    if (b.locationId === locationId && activeStatuses.has(b.status)) {
+      slotMeta[b.slotId] = {
+        hasActiveBooking: true,
+        bookedByMe: currentUserId != null && b.userId === currentUserId,
+        bookingDate: b.bookingDate,
+        entryTime: b.entryTime,
+        exitTime: b.exitTime,
+      };
+    }
+  }
+
+  // Ensure any slot with an active booking is always represented as RESERVED/OCCUPIED
+  const syncedSlots = slots.map((s) => {
+    if (slotMeta[s.id]?.hasActiveBooking && s.status === 'AVAILABLE') {
+      return { ...s, status: 'RESERVED' as const };
+    }
+    return s;
+  });
+
+  return { location, slots: syncedSlots, slotMeta };
 }
 
 export async function createBookingLocal(input: {
@@ -753,8 +795,19 @@ export async function createBookingLocal(input: {
           canSlotFitCategory(s.vehicleCategory ?? (s.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN'), requestedCategory)
       );
 
-  if (!slot || slot.status !== 'AVAILABLE') {
-    throw new Error('Selected slot is no longer available. Please pick another slot.');
+  const hasActiveConflict =
+    slot &&
+    db.bookings.some(
+      (b) =>
+        b.slotId === slot.id &&
+        (b.status === 'CONFIRMED' ||
+          b.status === 'CHECKED_IN' ||
+          b.status === 'REALLOCATED' ||
+          b.status === 'RESCUE_PENDING')
+    );
+
+  if (!slot || slot.status !== 'AVAILABLE' || hasActiveConflict) {
+    throw new Error('This slot is already booked or occupied by another account. Please pick a green available bay.');
   }
 
   const slotCat = slot.vehicleCategory ?? (slot.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
