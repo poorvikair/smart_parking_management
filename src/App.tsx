@@ -15,10 +15,12 @@ import {
   Compass,
   ExternalLink,
   Languages,
+  LifeBuoy,
   LogOut,
   MapPin,
   Search,
   Shield,
+  Ticket,
   TrendingUp,
   User,
 } from 'lucide-react';
@@ -40,7 +42,8 @@ import { getJavaApiBaseUrl, probeJavaBackend } from './lib/javaApiClient.ts';
 import { formatInr } from './lib/locale.ts';
 import { BengaluruParkingMap } from './components/BengaluruParkingMap.tsx';
 import { BookingModal } from './components/BookingModal.tsx';
-import { AuthModal } from './components/AuthModal.tsx';
+import { WelcomeScreen } from './components/WelcomeScreen.tsx';
+import { LoginScreen } from './components/LoginScreen.tsx';
 import { CustomerDashboard } from './components/CustomerDashboard.tsx';
 import { OperatorDashboard } from './components/OperatorDashboard.tsx';
 import { AdminDashboard } from './components/AdminDashboard.tsx';
@@ -49,6 +52,7 @@ import { ParkingAssistant } from './components/ParkingAssistant.tsx';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, Tooltip, Legend);
 
+type AppStage = 'intro' | 'login' | 'app';
 type ActiveView = 'home' | 'bookings' | 'rescue' | 'insights' | 'operator' | 'admin';
 
 const POPULAR_LOCALITIES = [
@@ -73,9 +77,9 @@ interface SmartInsightsData {
 
 export default function App() {
   const [lang, setLang] = useState<Lang>('kn');
+  const [appStage, setAppStage] = useState<AppStage>(() => (getCurrentUser() ? 'app' : 'intro'));
   const [activeView, setActiveView] = useState<ActiveView>('home');
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [backendMode, setBackendMode] = useState<BackendConnectionMode>('DEMO_MODE');
   const [focusedRescueId, setFocusedRescueId] = useState<number | null>(null);
@@ -165,6 +169,18 @@ export default function App() {
     logoutLocal();
     setUser(null);
     setActiveView('home');
+    setAppStage('login');
+  };
+
+  const handleAuthSuccess = (loggedInUser: UserProfile) => {
+    setUser(loggedInUser);
+    if (loggedInUser.preferredLanguage === 'en' || loggedInUser.preferredLanguage === 'kn') {
+      setLang(loggedInUser.preferredLanguage);
+    }
+    if (loggedInUser.roleName === 'ADMIN') setActiveView('admin');
+    else if (loggedInUser.roleName === 'OPERATOR') setActiveView('operator');
+    else setActiveView('home');
+    setAppStage('app');
   };
 
   const totalBays = locations.reduce((acc, l) => acc + l.totalSlots, 0);
@@ -186,8 +202,37 @@ export default function App() {
       }
     : null;
 
+  if (appStage === 'intro') {
+    return (
+      <WelcomeScreen
+        lang={lang}
+        onToggleLanguage={handleToggleLanguage}
+        onContinueToLogin={() => setAppStage('login')}
+        onExploreAsGuest={() => {
+          setActiveView('home');
+          setAppStage('app');
+        }}
+      />
+    );
+  }
+
+  if (appStage === 'login') {
+    return (
+      <LoginScreen
+        lang={lang}
+        onToggleLanguage={handleToggleLanguage}
+        onBackToIntro={() => setAppStage('intro')}
+        onContinueAsGuest={() => {
+          setActiveView('home');
+          setAppStage('app');
+        }}
+        onSuccess={handleAuthSuccess}
+      />
+    );
+  }
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 pb-16 md:pb-0 screen-enter">
 
       {/* Strict 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200">
@@ -212,7 +257,7 @@ export default function App() {
             </button>
             <button
               onClick={() => {
-                if (!user) setAuthModalOpen(true);
+                if (!user) setAppStage('login');
                 else setActiveView('bookings');
               }}
               className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 border-b-2 ${
@@ -308,8 +353,8 @@ export default function App() {
               </div>
             ) : (
               <button
-                onClick={() => setAuthModalOpen(true)}
-                className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0"
+                onClick={() => setAppStage('login')}
+                className="px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {t(lang, 'navLogin')}
               </button>
@@ -922,26 +967,65 @@ export default function App() {
         initialEntry={entryTime}
         initialExit={exitTime}
         onClose={() => setBookingLocation(null)}
-        onRequireLogin={() => setAuthModalOpen(true)}
+        onRequireLogin={() => {
+          setBookingLocation(null);
+          setAppStage('login');
+        }}
         onBookingCreated={() => {
           fetchLocations(searchQuery, vehicleFilter);
           fetchInsights();
         }}
       />
 
-      <AuthModal
-        isOpen={authModalOpen}
-        lang={lang}
-        onClose={() => setAuthModalOpen(false)}
-        onSuccess={(loggedInUser) => {
-          setUser(loggedInUser);
-          if (loggedInUser.preferredLanguage === 'en' || loggedInUser.preferredLanguage === 'kn') {
-            setLang(loggedInUser.preferredLanguage);
-          }
-          if (loggedInUser.roleName === 'ADMIN') setActiveView('admin');
-          else if (loggedInUser.roleName === 'OPERATOR') setActiveView('operator');
-        }}
-      />
+      {/* Compact Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile Navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-4 items-center"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveView('home')}
+          className={`flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+            activeView === 'home' ? 'text-emerald-700' : 'text-slate-500'
+          }`}
+        >
+          <Search className="w-5 h-5" />
+          <span className="truncate max-w-[72px]">{t(lang, 'navFind')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!user) setAppStage('login');
+            else setActiveView('bookings');
+          }}
+          className={`flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+            activeView === 'bookings' ? 'text-emerald-700' : 'text-slate-500'
+          }`}
+        >
+          <Ticket className="w-5 h-5" />
+          <span className="truncate max-w-[72px]">{t(lang, 'navBookings')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('rescue')}
+          className={`flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+            activeView === 'rescue' ? 'text-emerald-700' : 'text-slate-500'
+          }`}
+        >
+          <LifeBuoy className="w-5 h-5" />
+          <span className="truncate max-w-[72px]">{t(lang, 'navRescue')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('insights')}
+          className={`flex flex-col items-center justify-center min-h-[44px] gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+            activeView === 'insights' ? 'text-emerald-700' : 'text-slate-500'
+          }`}
+        >
+          <TrendingUp className="w-5 h-5" />
+          <span className="truncate max-w-[72px]">{t(lang, 'navInsights')}</span>
+        </button>
+      </nav>
 
       <ParkingAssistant
         lang={lang}

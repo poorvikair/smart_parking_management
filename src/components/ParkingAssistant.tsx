@@ -68,7 +68,7 @@ export function ParkingAssistant({ lang, isOpen, onToggle }: Props) {
       {!isOpen && (
         <button
           onClick={onToggle}
-          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-slate-900 text-white text-sm font-semibold shadow-lg hover:bg-slate-800 transition-transform"
+          className="fixed bottom-20 md:bottom-5 right-4 md:right-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-slate-900 text-white text-sm font-semibold shadow-lg hover:bg-slate-800 transition-transform"
         >
           <MessageSquare className="w-4 h-4 text-emerald-400" />
           <span>{t(lang, 'assistantTitle')}</span>
@@ -76,7 +76,7 @@ export function ParkingAssistant({ lang, isOpen, onToggle }: Props) {
       )}
 
       {isOpen && (
-        <div className="fixed bottom-5 right-5 z-50 w-[360px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden h-[500px]">
+        <div className="fixed bottom-20 md:bottom-5 right-4 md:right-5 z-50 w-[360px] max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden h-[500px] max-h-[75vh]">
           <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-bold">
               <MessageSquare className="w-4 h-4 text-emerald-400" />
