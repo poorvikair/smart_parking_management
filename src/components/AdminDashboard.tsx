@@ -11,10 +11,24 @@ import {
   Legend,
 } from 'chart.js';
 import { Bar, Line } from 'react-chartjs-2';
-import { Plus, Trash2 } from 'lucide-react';
-import type { Lang, ParkingLocationItem } from '../types/parking.ts';
+import { Plus, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import type {
+  Lang,
+  ParkingLocationItem,
+  ReliabilityReport,
+  RescueRequestItem,
+} from '../types/parking.ts';
 import { t } from '../i18n/translations.ts';
-import { apiFetch } from '../lib/api.ts';
+import {
+  addLocationLocal,
+  deactivateLocationLocal,
+  getAdminOverviewLocal,
+  getAllReliabilityReportsLocal,
+  getRescueRequestsLocal,
+  updateLocationRateLocal,
+  verifyRescueRequestLocal,
+} from '../lib/parkingStore.ts';
+import { formatInr, formatIstTimestamp } from '../lib/locale.ts';
 
 ChartJS.register(
   CategoryScale,
@@ -66,7 +80,9 @@ interface AdminOverviewResponse {
 export function AdminDashboard({ lang, onDataUpdated }: Props) {
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [reportPeriod, setReportPeriod] = useState<'daily' | 'weekly' | 'monthly'>('daily');
-  const [tab, setTab] = useState<'locations' | 'bookings' | 'customers'>('locations');
+  const [tab, setTab] = useState<'locations' | 'parkrescue' | 'reliability' | 'bookings' | 'customers'>('locations');
+  const [rescueList, setRescueList] = useState<RescueRequestItem[]>([]);
+  const [reliabilityList, setReliabilityList] = useState<ReliabilityReport[]>([]);
   const [nameEn, setNameEn] = useState('');
   const [nameKn, setNameKn] = useState('');
   const [locality, setLocality] = useState('');
@@ -76,62 +92,54 @@ export function AdminDashboard({ lang, onDataUpdated }: Props) {
   const [totalSlots, setTotalSlots] = useState(12);
   const [error, setError] = useState<string | null>(null);
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(() => {
     setError(null);
     try {
-      const res = await apiFetch<AdminOverviewResponse>('/api/admin/overview');
+      const res = getAdminOverviewLocal();
       setData(res);
+      setRescueList(getRescueRequestsLocal());
+      setReliabilityList(getAllReliabilityReportsLocal());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin data.');
     }
   }, []);
 
   useEffect(() => {
-    void loadOverview();
+    loadOverview();
   }, [loadOverview]);
 
-  const handleCreateLocation = async (e: FormEvent) => {
+  const handleCreateLocation = (e: FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/api/admin/locations', {
-        method: 'POST',
-        body: JSON.stringify({
-          nameEn,
-          nameKn: nameKn || nameEn,
-          locality,
-          addressEn,
-          addressKn: addressEn,
-          twoWheelerRate,
-          fourWheelerRate,
-          totalSlots,
-        }),
+      addLocationLocal({
+        nameEn,
+        nameKn: nameKn || nameEn,
+        locality,
+        addressEn,
+        twoWheelerRate,
+        fourWheelerRate,
+        totalSlots,
       });
       setNameEn('');
       setNameKn('');
       setLocality('');
       setAddressEn('');
-      await loadOverview();
+      loadOverview();
       onDataUpdated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add location.');
     }
   };
 
-  const handleUpdateRate = async (loc: ParkingLocationItem, delta: number) => {
-    await apiFetch(`/api/admin/locations/${loc.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        twoWheelerRate: Math.max(10, loc.twoWheelerRate + delta),
-        fourWheelerRate: Math.max(20, loc.fourWheelerRate + delta * 2),
-      }),
-    });
-    await loadOverview();
+  const handleUpdateRate = (loc: ParkingLocationItem, delta: number) => {
+    updateLocationRateLocal(loc.id, delta);
+    loadOverview();
     onDataUpdated();
   };
 
-  const handleDeleteLoc = async (id: number) => {
-    await apiFetch(`/api/admin/locations/${id}`, { method: 'DELETE' });
-    await loadOverview();
+  const handleDeleteLoc = (id: number) => {
+    deactivateLocationLocal(id);
+    loadOverview();
     onDataUpdated();
   };
 
@@ -252,16 +260,24 @@ export function AdminDashboard({ lang, onDataUpdated }: Props) {
 
       <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            {(['locations', 'bookings', 'customers'] as const).map((tKey) => (
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            {(
+              [
+                ['locations', 'Locations'],
+                ['parkrescue', 'ParkRescue Queue'],
+                ['reliability', 'Reliability Index'],
+                ['bookings', 'Bookings'],
+                ['customers', 'Customers'],
+              ] as const
+            ).map(([tKey, label]) => (
               <button
                 key={tKey}
                 onClick={() => setTab(tKey)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md capitalize ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap ${
                   tab === tKey ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                 }`}
               >
-                {tKey}
+                {label}
               </button>
             ))}
           </div>
@@ -379,6 +395,147 @@ export function AdminDashboard({ lang, onDataUpdated }: Props) {
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'parkrescue' && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500">
+              Review pending customer failure reports. Verifying an incident updates the facility Reliability
+              Index and unlocks ranked atomic replacement transfers.
+            </p>
+            {rescueList.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                No ParkRescue incidents reported yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500">
+                      <th className="py-2 pr-4">Rescue ID</th>
+                      <th className="py-2 pr-4">Hub · Slot</th>
+                      <th className="py-2 pr-4">Reason</th>
+                      <th className="py-2 pr-4">Status</th>
+                      <th className="py-2 pr-4">Price Protection</th>
+                      <th className="py-2 pr-4">Reported (IST)</th>
+                      <th className="py-2 text-right">Verify</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {rescueList.map((r) => (
+                      <tr key={r.id}>
+                        <td className="py-2.5 pr-4 font-mono font-semibold">{r.rescueCode}</td>
+                        <td className="py-2.5 pr-4">
+                          {r.locality} · {r.originalSlotCode}
+                          {r.replacementSlotCode ? ` → ${r.replacementSlotCode}` : ''}
+                        </td>
+                        <td className="py-2.5 pr-4">{r.reasonLabel}</td>
+                        <td className="py-2.5 pr-4 font-semibold">{r.status}</td>
+                        <td className="py-2.5 pr-4">
+                          {r.compensationCreditInr > 0
+                            ? `Credit ${formatInr(r.compensationCreditInr)}`
+                            : r.refundCreditInr > 0
+                              ? `Refund ${formatInr(r.refundCreditInr)}`
+                              : '₹0'}
+                        </td>
+                        <td className="py-2.5 pr-4 text-slate-500">
+                          {formatIstTimestamp(r.reportedAtIst)}
+                        </td>
+                        <td className="py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                          {r.status === 'PENDING_VERIFICATION' ? (
+                            <>
+                              <button
+                                onClick={() => {
+                                  verifyRescueRequestLocal(r.id, true, false, 'Approved by Demo Admin');
+                                  loadOverview();
+                                  onDataUpdated();
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-700 text-white font-semibold hover:bg-emerald-800"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                Verify
+                              </button>
+                              <button
+                                onClick={() => {
+                                  verifyRescueRequestLocal(r.id, false, false, 'Rejected by Demo Admin');
+                                  loadOverview();
+                                  onDataUpdated();
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 text-red-700 font-semibold hover:bg-red-50"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                Reject
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-slate-400">{r.verifiedBy ?? 'Closed'}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'reliability' && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-500">
+              Transparent Parking Reliability Index: Fulfilment (80 pts) + Recovery Effectiveness (20 pts)
+              − Repeated Incident Penalty (up to 25 pts). Facilities with fewer than 5 recorded events show
+              &ldquo;Insufficient data&rdquo;.
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500">
+                    <th className="py-2 pr-4">Facility</th>
+                    <th className="py-2 pr-4">Completed</th>
+                    <th className="py-2 pr-4">Verified Failures</th>
+                    <th className="py-2 pr-4">Recoveries</th>
+                    <th className="py-2 pr-4">Repeated Issues</th>
+                    <th className="py-2 pr-4">Score</th>
+                    <th className="py-2">Calculation</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 tabular-nums">
+                  {reliabilityList.map((rel) => (
+                    <tr key={rel.facilityId}>
+                      <td className="py-2.5 pr-4 font-semibold text-slate-900">
+                        {lang === 'kn' ? rel.facilityNameKn : rel.facilityNameEn}
+                      </td>
+                      <td className="py-2.5 pr-4">{rel.completedReservations}</td>
+                      <td className="py-2.5 pr-4">{rel.verifiedFailures}</td>
+                      <td className="py-2.5 pr-4">{rel.successfulRecoveries}</td>
+                      <td className="py-2.5 pr-4">{rel.repeatedAvailabilityIncidents}</td>
+                      <td className="py-2.5 pr-4 font-bold">
+                        {rel.score === null ? (
+                          <span className="text-slate-500 font-medium">{t(lang, 'insufficientData')}</span>
+                        ) : (
+                          <span
+                            className={
+                              rel.score >= 85
+                                ? 'text-emerald-700'
+                                : rel.score >= 65
+                                  ? 'text-amber-700'
+                                  : 'text-red-700'
+                            }
+                          >
+                            {rel.score}/100
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 text-[11px] font-mono text-slate-500">
+                        {rel.formulaExplanation}
                       </td>
                     </tr>
                   ))}

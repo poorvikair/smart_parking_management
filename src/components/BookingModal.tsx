@@ -1,8 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, CreditCard, QrCode, Smartphone, Banknote, X } from 'lucide-react';
-import type { BookingRecord, Lang, ParkingLocationItem, ParkingSlotItem, UserProfile } from '../types/parking.ts';
+import type {
+  BookingRecord,
+  Lang,
+  ParkingLocationItem,
+  ParkingSlotItem,
+  UserProfile,
+  VehicleCategory,
+} from '../types/parking.ts';
+import { VEHICLE_CATEGORY_LABELS } from '../types/parking.ts';
 import { t } from '../i18n/translations.ts';
-import { apiFetch } from '../lib/api.ts';
+import { createBookingLocal, getLocationSlotsLocal } from '../lib/parkingStore.ts';
+import { canSlotFitCategory, formatInr } from '../lib/locale.ts';
 
 interface Props {
   location: ParkingLocationItem | null;
@@ -30,10 +39,12 @@ export function BookingModal({
   onBookingCreated,
 }: Props) {
   const [slots, setSlots] = useState<ParkingSlotItem[]>([]);
-  const [loadingSlots, setLoadingSlots] = useState(false);
   const [vehicleType, setVehicleType] = useState<'TWO_WHEELER' | 'FOUR_WHEELER'>(initialVehicleType);
+  const [vehicleCategory, setVehicleCategory] = useState<VehicleCategory>(
+    initialVehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN'
+  );
   const [selectedSlotId, setSelectedSlotId] = useState<number | null>(null);
-  const [vehicleNumber, setVehicleNumber] = useState('KA-01-MJ-4821');
+  const [vehicleNumber, setVehicleNumber] = useState('KA03AB1234');
   const [bookingDate, setBookingDate] = useState(initialDate);
   const [entryTime, setEntryTime] = useState(initialEntry);
   const [exitTime, setExitTime] = useState(initialExit);
@@ -50,20 +61,17 @@ export function BookingModal({
 
   useEffect(() => {
     if (!location) return;
-    setLoadingSlots(true);
     setConfirmed(null);
     setError(null);
-    apiFetch<{ slots: ParkingSlotItem[] }>(`/api/locations/${location.id}/slots`)
-      .then((res) => {
-        setSlots(res.slots);
-        const firstFree = res.slots.find(
-          (s) => s.status === 'AVAILABLE' && s.vehicleType === vehicleType
-        );
-        setSelectedSlotId(firstFree?.id ?? null);
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load slots'))
-      .finally(() => setLoadingSlots(false));
-  }, [location, vehicleType]);
+    const res = getLocationSlotsLocal(location.id);
+    setSlots(res.slots);
+    const firstFree = res.slots.find((s) => {
+      if (s.status !== 'AVAILABLE') return false;
+      const slotCat = s.vehicleCategory ?? (s.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
+      return canSlotFitCategory(slotCat, vehicleCategory);
+    });
+    setSelectedSlotId(firstFree?.id ?? null);
+  }, [location, vehicleCategory]);
 
   if (!location) return null;
 
@@ -71,15 +79,21 @@ export function BookingModal({
     const [eh, em] = entryTime.split(':').map(Number);
     const [xh, xm] = exitTime.split(':').map(Number);
     if (!Number.isFinite(eh) || !Number.isFinite(xh)) return 2;
-    const diffMins = (xh * 60 + xm) - (eh * 60 + em);
+    const diffMins = xh * 60 + xm - (eh * 60 + em);
     return Math.max(1, Math.ceil(diffMins / 60));
   };
 
   const durationHours = computeHours();
-  const hourlyRate = vehicleType === 'TWO_WHEELER' ? location.twoWheelerRate : location.fourWheelerRate;
+  const selectedSlot = slots.find((s) => s.id === selectedSlotId) ?? null;
+  const hourlyRate =
+    selectedSlot?.hourlyRateInr ??
+    (vehicleCategory === 'TWO_WHEELER' ? location.twoWheelerRate : location.fourWheelerRate);
   const estimatedFee = durationHours * hourlyRate;
 
-  const filteredSlots = slots.filter((s) => s.vehicleType === vehicleType);
+  const filteredSlots = slots.filter((s) => {
+    const slotCat = s.vehicleCategory ?? (s.vehicleType === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'SEDAN');
+    return canSlotFitCategory(slotCat, vehicleCategory);
+  });
 
   const slotColorClass = (status: ParkingSlotItem['status'], isSelected: boolean) => {
     if (isSelected) return 'bg-emerald-700 text-white border-emerald-900 ring-2 ring-emerald-400';
@@ -104,25 +118,19 @@ export function BookingModal({
     setError(null);
     setSubmitting(true);
     try {
-      const res = await apiFetch<{
-        booking: BookingRecord;
-        qrDataUrl: string;
-        slotCode: string;
-        payment: { transactionId: string; method: string; maskedDetail: string; amount: number };
-      }>('/api/bookings', {
-        method: 'POST',
-        body: JSON.stringify({
-          locationId: location.id,
-          slotId: selectedSlotId,
-          vehicleNumber,
-          vehicleType,
-          bookingDate,
-          entryTime,
-          exitTime,
-          durationHours,
-          paymentMethod,
-          paymentDetail,
-        }),
+      const res = await createBookingLocal({
+        user,
+        locationId: location.id,
+        slotId: selectedSlotId,
+        vehicleNumber,
+        vehicleType: vehicleCategory === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'FOUR_WHEELER',
+        vehicleCategory,
+        bookingDate,
+        entryTime,
+        exitTime,
+        durationHours,
+        paymentMethod,
+        paymentDetail,
       });
       setConfirmed(res);
       onBookingCreated();
@@ -221,48 +229,41 @@ export function BookingModal({
           ) : (
             <form onSubmit={handleSubmit} className="space-y-5">
               {error && (
-                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
-                  {error}
-                </div>
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">{error}</div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    {t(lang, 'allVehicles')}
+                    {t(lang, 'vehicleCategoryLabel')}
                   </label>
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setVehicleType('TWO_WHEELER')}
-                      className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                        vehicleType === 'TWO_WHEELER' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                      }`}
-                    >
-                      {t(lang, 'twoWheeler')} (₹{location.twoWheelerRate})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setVehicleType('FOUR_WHEELER')}
-                      className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                        vehicleType === 'FOUR_WHEELER' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                      }`}
-                    >
-                      {t(lang, 'fourWheeler')} (₹{location.fourWheelerRate})
-                    </button>
-                  </div>
+                  <select
+                    value={vehicleCategory}
+                    onChange={(e) => {
+                      const next = e.target.value as VehicleCategory;
+                      setVehicleCategory(next);
+                      setVehicleType(next === 'TWO_WHEELER' ? 'TWO_WHEELER' : 'FOUR_WHEELER');
+                    }}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  >
+                    {(Object.keys(VEHICLE_CATEGORY_LABELS) as VehicleCategory[]).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {lang === 'kn' ? VEHICLE_CATEGORY_LABELS[cat].kn : VEHICLE_CATEGORY_LABELS[cat].en}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    {t(lang, 'vehicleRegLabel')}
+                    {t(lang, 'vehicleRegLabel')} (Indian Format)
                   </label>
                   <input
                     type="text"
                     required
                     value={vehicleNumber}
                     onChange={(e) => setVehicleNumber(e.target.value.toUpperCase())}
-                    placeholder="KA-01-MJ-4821"
+                    placeholder="KA03AB1234"
                     className="w-full px-3.5 py-2 text-sm font-mono rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />
                 </div>
@@ -280,7 +281,9 @@ export function BookingModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{t(lang, 'entryLabel')}</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t(lang, 'entryLabel')} (IST)
+                  </label>
                   <input
                     type="time"
                     required
@@ -290,7 +293,9 @@ export function BookingModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">{t(lang, 'exitLabel')}</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t(lang, 'exitLabel')} (IST)
+                  </label>
                   <input
                     type="time"
                     required
@@ -324,36 +329,32 @@ export function BookingModal({
                   </div>
                 </div>
 
-                {loadingSlots ? (
-                  <div className="h-24 rounded-lg bg-slate-100 animate-pulse" />
-                ) : (
-                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
-                    {filteredSlots.map((slot) => {
-                      const isAvail = slot.status === 'AVAILABLE';
-                      const isSel = selectedSlotId === slot.id;
-                      return (
-                        <button
-                          key={slot.id}
-                          type="button"
-                          disabled={!isAvail}
-                          onClick={() => setSelectedSlotId(slot.id)}
-                          className={`py-2 px-2 rounded-lg border text-center transition-colors ${slotColorClass(slot.status, isSel)}`}
-                        >
-                          <div className="text-xs font-mono font-bold">{slot.slotCode}</div>
-                          <div className="text-[10px] truncate">{slot.floor}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                  {filteredSlots.map((slot) => {
+                    const isAvail = slot.status === 'AVAILABLE';
+                    const isSel = selectedSlotId === slot.id;
+                    return (
+                      <button
+                        key={slot.id}
+                        type="button"
+                        disabled={!isAvail}
+                        onClick={() => setSelectedSlotId(slot.id)}
+                        className={`py-2 px-2 rounded-lg border text-center transition-colors ${slotColorClass(slot.status, isSel)}`}
+                      >
+                        <div className="text-xs font-mono font-bold">{slot.slotCode}</div>
+                        <div className="text-[10px] truncate">{slot.floor}</div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-700">{t(lang, 'paymentMethodLabel')}</span>
                   <span className="text-xs text-slate-500 tabular-nums">
-                    {durationHours} hr × ₹{hourlyRate} ={' '}
-                    <strong className="text-base text-slate-900">₹{estimatedFee}</strong>
+                    {durationHours} hr × {formatInr(hourlyRate)} ={' '}
+                    <strong className="text-base text-slate-900">{formatInr(estimatedFee)}</strong>
                   </span>
                 </div>
 
@@ -420,7 +421,7 @@ export function BookingModal({
                     maxLength={4}
                     value={paymentDetail}
                     onChange={(e) => setPaymentDetail(e.target.value.replace(/\D/g, ''))}
-                    placeholder="Last 4 digits only (Demo — never enter real card numbers)"
+                    placeholder="Last 4 digits only (Demo)"
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white"
                   />
                 )}

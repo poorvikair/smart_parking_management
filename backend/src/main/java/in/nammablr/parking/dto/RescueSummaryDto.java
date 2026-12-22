@@ -1,0 +1,44 @@
+package in.nammablr.parking.dto;
+
+import in.nammablr.parking.model.BookingStatus;
+import in.nammablr.parking.model.RescueReason;
+import in.nammablr.parking.model.RescueStatus;
+import in.nammablr.parking.model.VehicleCategory;
+
+public record RescueSummaryDto(
+        Long id,
+        String rescueCode,
+        Long bookingId,
+        String bookingCode,
+        String customerName,
+        String vehicleNumber,
+        VehicleCategory vehicleCategory,
+        BookingStatus bookingStatus,
+        Long facilityId,
+        String facilityNameEn,
+        String facilityNameKn,
+        String locality,
+        Long originalSlotId,
+        String originalSlotCode,
+        int originalHourlyRateInr,
+        int durationHours,
+        Long replacementSlotId,
+        String replacementSlotCode,
+        Integer replacementHourlyRateInr,
+        RescueReason reason,
+        String reasonLabel,
+        String customerNotes,
+        RescueStatus status,
+        boolean verifiedByAdmin,
+        boolean simulationVerified,
+        String verifiedBy,
+        String resolutionMessage,
+        int priceDifferenceInr,
+        int compensationCreditInr,
+        int refundCreditInr,
+        boolean preferAccessible,
+        boolean preferCovered,
+        String reportedAtIst,
+        String verifiedAtIst,
+        String resolvedAtIst
+) {}

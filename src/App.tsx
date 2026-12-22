@@ -22,34 +22,42 @@ import {
   TrendingUp,
   User,
 } from 'lucide-react';
-import type { Lang, ParkingLocationItem, UserProfile } from './types/parking.ts';
+import type {
+  BackendConnectionMode,
+  Lang,
+  ParkingLocationItem,
+  UserProfile,
+} from './types/parking.ts';
 import { t } from './i18n/translations.ts';
-import { apiFetch, getAuthToken, setLocalSessionToken } from './lib/api.ts';
-import { auth, logOutFirebase } from './lib/firebase.ts';
-import { onAuthStateChanged } from 'firebase/auth';
+import {
+  getCurrentUser,
+  getSmartInsightsLocal,
+  logoutLocal,
+  queryLocationsLocal,
+  updatePreferredLanguageLocal,
+} from './lib/parkingStore.ts';
+import { getJavaApiBaseUrl, probeJavaBackend } from './lib/javaApiClient.ts';
+import { formatInr } from './lib/locale.ts';
 import { BengaluruParkingMap } from './components/BengaluruParkingMap.tsx';
 import { BookingModal } from './components/BookingModal.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { CustomerDashboard } from './components/CustomerDashboard.tsx';
 import { OperatorDashboard } from './components/OperatorDashboard.tsx';
 import { AdminDashboard } from './components/AdminDashboard.tsx';
+import { ParkRescueCenter } from './components/ParkRescueCenter.tsx';
 import { ParkingAssistant } from './components/ParkingAssistant.tsx';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Filler, Tooltip, Legend);
 
-type ActiveView = 'home' | 'bookings' | 'insights' | 'operator' | 'admin';
+type ActiveView = 'home' | 'bookings' | 'rescue' | 'insights' | 'operator' | 'admin';
 
 const POPULAR_LOCALITIES = [
-  'Majestic',
-  'MG Road',
-  'Brigade Road',
-  'Indiranagar',
-  'Koramangala',
   'Jayanagar',
+  'Koramangala',
+  'Indiranagar',
   'Whitefield',
   'Electronic City',
-  'Malleshwaram',
-  'Kempegowda International Airport',
+  'BTM Layout',
 ];
 
 interface SmartInsightsData {
@@ -69,7 +77,8 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
-  const [quotaExceeded, setQuotaExceeded] = useState(false);
+  const [backendMode, setBackendMode] = useState<BackendConnectionMode>('DEMO_MODE');
+  const [focusedRescueId, setFocusedRescueId] = useState<number | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [vehicleFilter, setVehicleFilter] = useState<'ALL' | 'TWO_WHEELER' | 'FOUR_WHEELER'>('ALL');
@@ -84,89 +93,64 @@ export default function App() {
   const [bookingLocation, setBookingLocation] = useState<ParkingLocationItem | null>(null);
   const [insights, setInsights] = useState<SmartInsightsData | null>(null);
 
+  const checkJavaBackend = useCallback(async () => {
+    const mode = await probeJavaBackend();
+    setBackendMode(mode);
+  }, []);
+
+  useEffect(() => {
+    void checkJavaBackend();
+  }, [checkJavaBackend]);
+
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
 
   useEffect(() => {
-    const onQuota = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
-  }, []);
-
-  const syncUserSession = useCallback(async () => {
-    const token = await getAuthToken();
-    if (!token) {
-      setUser(null);
-      return;
-    }
-    try {
-      const me = await apiFetch<{ user: UserProfile }>('/api/auth/me');
-      setUser(me.user);
-    } catch {
-      setLocalSessionToken(null);
-      setUser(null);
+    const current = getCurrentUser();
+    setUser(current);
+    if (current?.preferredLanguage === 'en' || current?.preferredLanguage === 'kn') {
+      setLang(current.preferredLanguage);
     }
   }, []);
 
-  useEffect(() => {
-    void syncUserSession();
-    const unsub = onAuthStateChanged(auth, () => {
-      void syncUserSession();
-    });
-    return () => unsub();
-  }, [syncUserSession]);
+  const fetchLocations = useCallback(
+    (q = '', vType: 'ALL' | 'TWO_WHEELER' | 'FOUR_WHEELER' = 'ALL') => {
+      setLoadingLocations(true);
+      setLocationsError(null);
+      try {
+        const res = queryLocationsLocal(q, vType);
+        setLocations(res);
+      } catch (err) {
+        setLocationsError(err instanceof Error ? err.message : 'Unable to load Bengaluru hubs.');
+      } finally {
+        setLoadingLocations(false);
+      }
+    },
+    []
+  );
 
-  const fetchLocations = useCallback(async (q = '', vType = 'ALL') => {
-    setLoadingLocations(true);
-    setLocationsError(null);
-    try {
-      const params = new URLSearchParams();
-      if (q.trim()) params.set('search', q.trim());
-      if (vType !== 'ALL') params.set('vehicleType', vType);
-      const res = await apiFetch<{ locations: ParkingLocationItem[] }>(
-        `/api/locations?${params.toString()}`
-      );
-      setLocations(res.locations);
-    } catch (err) {
-      setLocationsError(err instanceof Error ? err.message : 'Unable to load Bengaluru hubs.');
-    } finally {
-      setLoadingLocations(false);
-    }
-  }, []);
-
-  const fetchInsights = useCallback(async () => {
-    try {
-      const res = await apiFetch<SmartInsightsData>('/api/analytics/smart-insights');
-      setInsights(res);
-    } catch {
-      // ignore initial insights background load failure
-    }
+  const fetchInsights = useCallback(() => {
+    setInsights(getSmartInsightsLocal());
   }, []);
 
   useEffect(() => {
-    void fetchLocations('', 'ALL');
-    void fetchInsights();
+    fetchLocations('', 'ALL');
+    fetchInsights();
   }, [fetchLocations, fetchInsights]);
 
-  const handleToggleLanguage = async () => {
+  const handleToggleLanguage = () => {
     const next: Lang = lang === 'kn' ? 'en' : 'kn';
     setLang(next);
     if (user) {
-      try {
-        await apiFetch('/api/auth/language', {
-          method: 'PATCH',
-          body: JSON.stringify({ language: next }),
-        });
-      } catch {
-        // non-blocking preference update
-      }
+      updatePreferredLanguageLocal(user.id, next);
+      setUser({ ...user, preferredLanguage: next });
     }
   };
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void fetchLocations(searchQuery, vehicleFilter);
+    fetchLocations(searchQuery, vehicleFilter);
     const resultsEl = document.getElementById('parking-results');
     resultsEl?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -174,12 +158,11 @@ export default function App() {
   const handleLocalitySelect = (loc: string) => {
     const next = searchQuery === loc ? '' : loc;
     setSearchQuery(next);
-    void fetchLocations(next, vehicleFilter);
+    fetchLocations(next, vehicleFilter);
   };
 
-  const handleLogout = async () => {
-    setLocalSessionToken(null);
-    await logOutFirebase().catch(() => {});
+  const handleLogout = () => {
+    logoutLocal();
     setUser(null);
     setActiveView('home');
   };
@@ -205,22 +188,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {quotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
 
       {/* Strict 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200">
@@ -255,6 +222,16 @@ export default function App() {
               }`}
             >
               {t(lang, 'navBookings')}
+            </button>
+            <button
+              onClick={() => setActiveView('rescue')}
+              className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 pb-0.5 border-b-2 ${
+                activeView === 'rescue'
+                  ? 'border-emerald-700 text-slate-900 font-semibold'
+                  : 'border-transparent'
+              }`}
+            >
+              {t(lang, 'navRescue')}
             </button>
             <button
               onClick={() => setActiveView('insights')}
@@ -348,7 +325,31 @@ export default function App() {
             <CustomerDashboard
               user={user}
               lang={lang}
-              onRequireRefresh={() => void fetchLocations(searchQuery, vehicleFilter)}
+              backendMode={backendMode}
+              onRequireRefresh={() => {
+                fetchLocations(searchQuery, vehicleFilter);
+                fetchInsights();
+              }}
+              onOpenRescue={(rescueId) => {
+                setFocusedRescueId(rescueId);
+                setActiveView('rescue');
+              }}
+            />
+          </section>
+        )}
+
+        {activeView === 'rescue' && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 py-10">
+            <ParkRescueCenter
+              lang={lang}
+              backendMode={backendMode}
+              isAdmin={user?.roleName === 'ADMIN'}
+              initialSelectedRescueId={focusedRescueId}
+              onDataUpdated={() => {
+                fetchLocations(searchQuery, vehicleFilter);
+                fetchInsights();
+              }}
+              onRecheckBackend={() => void checkJavaBackend()}
             />
           </section>
         )}
@@ -357,7 +358,10 @@ export default function App() {
           <section className="max-w-7xl mx-auto px-4 sm:px-6 py-10">
             <OperatorDashboard
               lang={lang}
-              onDataUpdated={() => void fetchLocations(searchQuery, vehicleFilter)}
+              onDataUpdated={() => {
+                fetchLocations(searchQuery, vehicleFilter);
+                fetchInsights();
+              }}
             />
           </section>
         )}
@@ -366,7 +370,10 @@ export default function App() {
           <section className="max-w-7xl mx-auto px-4 sm:px-6 py-10">
             <AdminDashboard
               lang={lang}
-              onDataUpdated={() => void fetchLocations(searchQuery, vehicleFilter)}
+              onDataUpdated={() => {
+                fetchLocations(searchQuery, vehicleFilter);
+                fetchInsights();
+              }}
             />
           </section>
         )}
@@ -482,7 +489,7 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 setVehicleFilter(val);
-                                void fetchLocations(searchQuery, val);
+                                fetchLocations(searchQuery, val);
                               }}
                               className={`flex-1 py-1.5 px-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                                 vehicleFilter === val
@@ -560,7 +567,7 @@ export default function App() {
                   <div>
                     <p className="text-xs text-slate-500">{t(lang, 'statHubs')}</p>
                     <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                      {locations.length || 16}
+                      {locations.length || 6}
                     </p>
                   </div>
                   <div>
@@ -664,7 +671,6 @@ export default function App() {
                   <BengaluruParkingMap
                     locations={locations}
                     lang={lang}
-                    quotaExceeded={quotaExceeded}
                     onSelectBook={(loc) => setBookingLocation(loc)}
                   />
                 ) : loadingLocations ? (
@@ -712,6 +718,25 @@ export default function App() {
                               {lang === 'kn' ? loc.addressKn : loc.addressEn}
                             </p>
 
+                            <p className="text-xs text-slate-600 tabular-nums">
+                              {t(lang, 'reliabilityTitle')}:{' '}
+                              {loc.reliability?.score === null || loc.reliability?.score === undefined ? (
+                                <span className="text-slate-500">{t(lang, 'insufficientData')}</span>
+                              ) : (
+                                <span
+                                  className={`font-semibold ${
+                                    loc.reliability.score >= 85
+                                      ? 'text-emerald-700'
+                                      : loc.reliability.score >= 65
+                                        ? 'text-amber-700'
+                                        : 'text-red-700'
+                                  }`}
+                                >
+                                  {loc.reliability.score}/100 ({loc.reliability.label})
+                                </span>
+                              )}
+                            </p>
+
                             <div className="pt-2 flex items-center justify-between text-xs border-t border-slate-100">
                               <span
                                 className={`font-bold tabular-nums ${
@@ -725,7 +750,8 @@ export default function App() {
                                 {loc.availableSlots} / {loc.totalSlots} {t(lang, 'slotsFree')}
                               </span>
                               <span className="text-slate-700 font-semibold tabular-nums">
-                                2W ₹{loc.twoWheelerRate} · 4W ₹{loc.fourWheelerRate} {t(lang, 'perHour')}
+                                2W {formatInr(loc.twoWheelerRate)} · 4W {formatInr(loc.fourWheelerRate)}{' '}
+                                {t(lang, 'perHour')}
                               </span>
                             </div>
                           </div>
@@ -754,6 +780,39 @@ export default function App() {
                     ))}
                   </div>
                 )}
+              </div>
+            </section>
+
+            {/* ParkRescue Innovation Highlight */}
+            <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-14">
+              <div className="rounded-2xl bg-slate-900 text-white p-8 lg:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+                <div className="lg:col-span-8 space-y-3">
+                  <p className="text-xs font-semibold text-emerald-400">
+                    {backendMode === 'JAVA_CONNECTED'
+                      ? `Java Spring Boot Backend Active · ${getJavaApiBaseUrl()}`
+                      : 'Frontend Demo Mode · Java Spring Boot Source in /backend'}
+                  </p>
+                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-balance">
+                    {t(lang, 'parkRescueTitle')} —{' '}
+                    {lang === 'kn'
+                      ? 'ಬುಕಿಂಗ್ ವಿಫಲವಾದಾಗ ತಕ್ಷಣದ ಬದಲಿ ಸ್ಲಾಟ್ ಮರುಹಂಚಿಕೆ'
+                      : 'Automatic Recovery When a Reserved Slot Fails'}
+                  </h2>
+                  <p className="text-sm text-slate-300 leading-relaxed max-w-2xl">
+                    {lang === 'kn'
+                      ? 'ಜಯನಗರ ಸ್ಲಾಟ್ A12 ಭರ್ತಿಯಾಗಿದ್ದರೆ ಗ್ರಾಹಕರು ಒಂದೇ ಕ್ಲಿಕ್‌ನಲ್ಲಿ ವರದಿ ಮಾಡಬಹುದು. Java ಆಧಾರಿತ ಶಿಫಾರಸು ಅಲ್ಗಾರಿದಮ್ B05 (100m, ₹30/hr), C08 (250m, ₹25/hr) ಮತ್ತು D11 (400m, ₹40/hr) ಸ್ಲಾಟ್‌ಗಳನ್ನು ಬೆಲೆ ರಕ್ಷಣೆಯೊಂದಿಗೆ ಶ್ರೇಣೀಕರಿಸುತ್ತದೆ.'
+                      : 'If a reserved slot like Jayanagar A12 is unexpectedly occupied, customers report it as Pending Verification. The Java recommendation engine ranks compatible open bays—B05 (100 m, ₹30/hr), C08 (250 m, ₹25/hr), D11 (400 m, ₹40/hr)—with transparent scoring, atomic reallocation, and simulated price protection.'}
+                  </p>
+                </div>
+                <div className="lg:col-span-4 flex flex-wrap lg:justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('rescue')}
+                    className="px-5 py-3 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-500 transition-colors whitespace-nowrap"
+                  >
+                    {t(lang, 'parkRescueTitle')}
+                  </button>
+                </div>
               </div>
             </section>
 
@@ -791,8 +850,8 @@ export default function App() {
                       </p>
                       <p className="text-xs text-slate-500 mt-1">
                         {lang === 'kn'
-                          ? 'ಇಂದಿರಾನಗರ, ಎಂ.ಜಿ. ರೋಡ್ ಮತ್ತು ಜಯನಗರ ನಿಲ್ದಾಣಗಳ ಪಕ್ಕ.'
-                          : 'Dedicated bays adjacent to Indiranagar, MG Road, and Jayanagar stations.'}
+                          ? 'ಇಂದಿರಾನಗರ, ಜಯನಗರ ಮತ್ತು ವೈಟ್‌ಫೀಲ್ಡ್ ಮೆಟ್ರೋ ನಿಲ್ದಾಣಗಳ ಪಕ್ಕ.'
+                          : 'Dedicated bays adjacent to Indiranagar, Jayanagar, and Whitefield stations.'}
                       </p>
                     </div>
                   </div>
@@ -844,7 +903,11 @@ export default function App() {
             </p>
             <p className="text-slate-400 flex items-center gap-2">
               <Car className="w-3.5 h-3.5 text-emerald-400" />
-              <span>IoT Endpoint: /api/iot/sensor-update</span>
+              <span>
+                {lang === 'kn'
+                  ? 'ESP32 / Arduino IoT ಬೇ ಸೆನ್ಸರ್ ಸಿಮ್ಯುಲೇಶನ್'
+                  : 'ESP32 / Arduino IoT Bay Sensor Simulation'}
+              </span>
             </p>
           </div>
         </div>
@@ -860,7 +923,10 @@ export default function App() {
         initialExit={exitTime}
         onClose={() => setBookingLocation(null)}
         onRequireLogin={() => setAuthModalOpen(true)}
-        onBookingCreated={() => void fetchLocations(searchQuery, vehicleFilter)}
+        onBookingCreated={() => {
+          fetchLocations(searchQuery, vehicleFilter);
+          fetchInsights();
+        }}
       />
 
       <AuthModal

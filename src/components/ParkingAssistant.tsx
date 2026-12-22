@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { MessageSquare, Send, X } from 'lucide-react';
 import type { Lang } from '../types/parking.ts';
 import { t } from '../i18n/translations.ts';
-import { apiFetch } from '../lib/api.ts';
+import { askLocalParkingAssistant } from '../lib/parkingStore.ts';
 
 interface Props {
   lang: Lang;
@@ -17,7 +17,7 @@ interface ChatMessage {
 
 const SAMPLE_PROMPTS = [
   'ಬೆಂಗಳೂರಿನಲ್ಲಿ ಪಾರ್ಕಿಂಗ್ ಎಲ್ಲಿ ಲಭ್ಯವಿದೆ?',
-  'ಮೆಜೆಸ್ಟಿಕ್ ಹತ್ತಿರ ಖಾಲಿ ಪಾರ್ಕಿಂಗ್ ಇದೆಯೇ?',
+  'ಜಯನಗರ ಹತ್ತಿರ ಖಾಲಿ ಪಾರ್ಕಿಂಗ್ ಇದೆಯೇ?',
   'What is the parking fee?',
   'Show available parking near Indiranagar.',
 ];
@@ -28,14 +28,14 @@ export function ParkingAssistant({ lang, isOpen, onToggle }: Props) {
       role: 'assistant',
       text:
         lang === 'kn'
-          ? 'ನಮಸ್ಕಾರ! ನಾನು ನಿಮ್ಮ ನಮ್ಮ ಪಾರ್ಕ್ ಬೆಂಗಳೂರು ಸಹಾಯಕ. ಮೆಜೆಸ್ಟಿಕ್, ಎಂ.ಜಿ. ರೋಡ್, ಇಂದಿರಾನಗರ ಅಥವಾ ವಿಮಾನ ನಿಲ್ದಾಣದ ಪಾರ್ಕಿಂಗ್ ಬಗ್ಗೆ ಕೇಳಿ.'
-          : 'Namaskara! Ask me about Bengaluru parking availability, hourly tariffs, or nearby Metro hubs.',
+          ? 'ನಮಸ್ಕಾರ! ನಾನು ನಿಮ್ಮ ನಮ್ಮ ಪಾರ್ಕ್ ಬೆಂಗಳೂರು ಸಹಾಯಕ. ಜಯನಗರ, ಕೋರಮಂಗಲ, ಇಂದಿರಾನಗರ, ವೈಟ್‌ಫೀಲ್ಡ್, ಎಲೆಕ್ಟ್ರಾನಿಕ್ ಸಿಟಿ ಅಥವಾ ಬಿಟಿಎಂ ಲೇಔಟ್ ಪಾರ್ಕಿಂಗ್ ಬಗ್ಗೆ ಕೇಳಿ.'
+          : 'Namaskara! Ask me about parking availability or tariffs in Jayanagar, Koramangala, Indiranagar, Whitefield, Electronic City, or BTM Layout.',
     },
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const sendPrompt = async (promptText: string) => {
+  const sendPrompt = (promptText: string) => {
     const clean = promptText.trim();
     if (!clean || loading) return;
 
@@ -43,11 +43,8 @@ export function ParkingAssistant({ lang, isOpen, onToggle }: Props) {
     setInput('');
     setLoading(true);
     try {
-      const res = await apiFetch<{ reply: string }>('/api/assistant', {
-        method: 'POST',
-        body: JSON.stringify({ message: clean, language: lang }),
-      });
-      setMessages((prev) => [...prev, { role: 'assistant', text: res.reply }]);
+      const reply = askLocalParkingAssistant(clean, lang);
+      setMessages((prev) => [...prev, { role: 'assistant', text: reply }]);
     } catch (err) {
       setMessages((prev) => [
         ...prev,
@@ -63,7 +60,7 @@ export function ParkingAssistant({ lang, isOpen, onToggle }: Props) {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void sendPrompt(input);
+    sendPrompt(input);
   };
 
   return (

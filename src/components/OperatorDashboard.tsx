@@ -1,27 +1,25 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, Cpu, LogIn, LogOut, QrCode } from 'lucide-react';
-import type { Lang, ParkingLocationItem, ParkingSlotItem, QrPassItem } from '../types/parking.ts';
+import type {
+  BookingRecord,
+  Lang,
+  ParkingLocationItem,
+  ParkingSlotItem,
+  QrPassItem,
+} from '../types/parking.ts';
 import { t } from '../i18n/translations.ts';
-import { apiFetch } from '../lib/api.ts';
+import {
+  getOperatorDashboardLocal,
+  recordGateEntryLocal,
+  recordGateExitLocal,
+  simulateSensorLocal,
+  toggleSlotStatusLocal,
+  verifyQrLocal,
+} from '../lib/parkingStore.ts';
 
 interface Props {
   lang: Lang;
   onDataUpdated: () => void;
-}
-
-interface OperatorBookingRow {
-  id: number;
-  bookingCode: string;
-  vehicleNumber: string;
-  vehicleType: string;
-  bookingDate: string;
-  entryTime: string;
-  exitTime: string;
-  totalAmount: number;
-  status: string;
-  paymentStatus: string;
-  slotCode: string;
-  qrPass: QrPassItem | null;
 }
 
 export function OperatorDashboard({ lang, onDataUpdated }: Props) {
@@ -29,107 +27,77 @@ export function OperatorDashboard({ lang, onDataUpdated }: Props) {
   const [location, setLocation] = useState<ParkingLocationItem | null>(null);
   const [allLocations, setAllLocations] = useState<ParkingLocationItem[]>([]);
   const [slots, setSlots] = useState<ParkingSlotItem[]>([]);
-  const [bookings, setBookings] = useState<OperatorBookingRow[]>([]);
+  const [bookings, setBookings] = useState<Array<BookingRecord & { slotCode: string }>>([]);
   const [qrInput, setQrInput] = useState('');
   const [verifiedResult, setVerifiedResult] = useState<{
     qrPass: QrPassItem;
-    booking: OperatorBookingRow;
+    booking: BookingRecord;
   } | null>(null);
   const [sensorId, setSensorId] = useState('');
   const [sensorStatus, setSensorStatus] = useState<'AVAILABLE' | 'OCCUPIED' | 'OUT_OF_SERVICE'>('OCCUPIED');
   const [iotMessage, setIotMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadOperator = useCallback(async (locId?: number) => {
-    setError(null);
-    try {
-      const url = locId ? `/api/operator/dashboard?locationId=${locId}` : '/api/operator/dashboard';
-      const data = await apiFetch<{
-        location: ParkingLocationItem;
-        allLocations: ParkingLocationItem[];
-        slots: ParkingSlotItem[];
-        bookings: OperatorBookingRow[];
-      }>(url);
-      setLocation(data.location);
-      setAllLocations(data.allLocations);
-      setSlots(data.slots);
-      setBookings(data.bookings);
-      if (data.slots.length > 0) {
-        setSensorId((prev) => prev || data.slots[0].sensorId);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load operator console.');
+  const loadOperator = useCallback((locId?: number) => {
+    const data = getOperatorDashboardLocal(locId);
+    setLocation(data.location);
+    setAllLocations(data.allLocations);
+    setSlots(data.slots);
+    setBookings(data.bookings);
+    if (data.slots.length > 0) {
+      setSensorId((prev) => prev || data.slots[0].sensorId);
     }
   }, []);
 
   useEffect(() => {
-    void loadOperator(selectedLocId);
+    loadOperator(selectedLocId);
   }, [loadOperator, selectedLocId]);
 
-  const handleVerifyQr = async (e: FormEvent) => {
+  const handleVerifyQr = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setVerifiedResult(null);
     try {
-      const res = await apiFetch<{ qrPass: QrPassItem; booking: OperatorBookingRow }>(
-        '/api/operator/verify-qr',
-        {
-          method: 'POST',
-          body: JSON.stringify({ code: qrInput }),
-        }
-      );
+      const res = verifyQrLocal(qrInput);
       setVerifiedResult(res);
-      await loadOperator(location?.id);
+      loadOperator(location?.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification failed.');
     }
   };
 
-  const handleEntry = async (bookingId: number) => {
-    await apiFetch(`/api/operator/bookings/${bookingId}/entry`, { method: 'POST' });
-    await loadOperator(location?.id);
+  const handleEntry = (bookingId: number) => {
+    recordGateEntryLocal(bookingId);
+    loadOperator(location?.id);
     onDataUpdated();
   };
 
-  const handleExit = async (bookingId: number) => {
-    await apiFetch(`/api/operator/bookings/${bookingId}/exit`, { method: 'POST' });
-    await loadOperator(location?.id);
+  const handleExit = (bookingId: number) => {
+    recordGateExitLocal(bookingId);
+    loadOperator(location?.id);
     onDataUpdated();
   };
 
-  const handleToggleSlot = async (slot: ParkingSlotItem) => {
+  const handleToggleSlot = (slot: ParkingSlotItem) => {
     const nextStatus =
       slot.status === 'AVAILABLE'
         ? 'OCCUPIED'
         : slot.status === 'OCCUPIED'
           ? 'OUT_OF_SERVICE'
           : 'AVAILABLE';
-    await apiFetch(`/api/operator/slots/${slot.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    await loadOperator(location?.id);
+    toggleSlotStatusLocal(slot.id, nextStatus);
+    loadOperator(location?.id);
     onDataUpdated();
   };
 
-  const handleSimulateSensor = async (e: FormEvent) => {
+  const handleSimulateSensor = (e: FormEvent) => {
     e.preventDefault();
+    if (!location) return;
     setIotMessage(null);
     try {
-      const res = await apiFetch<{ sensorId: string; slotCode: string; newStatus: string }>(
-        '/api/iot/sensor-update',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            sensorId,
-            locationId: location?.id,
-            status: sensorStatus,
-            batteryPct: 94,
-          }),
-        }
-      );
+      const res = simulateSensorLocal(sensorId, location.id, sensorStatus);
       setIotMessage(`Sensor ${res.sensorId} (${res.slotCode}) updated -> ${res.newStatus}`);
-      await loadOperator(location?.id);
+      loadOperator(location.id);
       onDataUpdated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sensor update failed.');
@@ -276,7 +244,7 @@ export function OperatorDashboard({ lang, onDataUpdated }: Props) {
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 p-5">
-        <h2 className="text-base font-bold text-slate-900 mb-4">Gate Operations & Reservations</h2>
+        <h2 className="text-base font-bold text-slate-900 mb-4">Gate Operations &amp; Reservations</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
